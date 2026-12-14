@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="YQM Bot 是开发与测试一体化的本地 AI 工作台。在 Bot 里确认需求，让 Agent 在本地实现，再用真实浏览器验收。">
+  <meta name="theme-color" content="#070707">
+  <title>YQM Bot · 开发与测试一体化的本地 AI 工作台</title>
+  <link rel="icon" href="assets/yqm-bot.webp" type="image/webp">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body id="top">
+  <a class="skip-link" href="#main">跳到主要内容</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="wordmark" href="#top"><img src="assets/yqm-bot.webp" alt="" width="27" height="27">YQM Bot</a>
+      <nav aria-label="主导航">
+        <a class="desktop-nav" href="#modules">工作台</a>
+        <a class="desktop-nav" href="#workflow">开发与测试</a>
+        <a class="desktop-nav" href="#faq">常见问题</a>
+        <a class="github-link" href="https://github.com/weiximei/yqm-bot">GitHub <img src="media/arrow-right.svg" alt="" width="12" height="12"></a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" tabindex="-1">
+    <section class="hero band" aria-labelledby="hero-title">
+      <div class="container">
+        <div class="hero-copy">
+          <p class="hero-label">开发与测试一体化的本地 AI 工作台</p>
+          <h1 id="hero-title">一个工作台，<br>从写代码到跑测试。</h1>
+          <p class="hero-description">在 Bot 里确认需求，让 Agent 在本地<span class="desktop-copy">仓库</span>实现。再用真实浏览器验收，失败后沿原用例复测。</p>
+          <div class="hero-actions">
+            <a class="button button-primary" href="#modules">查看工作台</a>
+            <a class="button button-secondary" href="#workflow">看验收流程</a>
+          </div>
+        </div>
+        <figure class="hero-window">
+          <figcaption class="window-caption">
+            <span>Agent 工作台</span>
+            <span>项目会话 / <span class="desktop-copy">代理对话</span>历史</span>
+          </figcaption>
+          <a class="preview-link" href="media/multi-agent-workbench.svg">
+            <img src="media/multi-agent-workbench.svg" alt="Agent 工作台中的项目会话与代理对话历史" width="1175" height="747" fetchpriority="high">
+          </a>
+        </figure>
+      </div>
+    </section>
+
+    <section id="agents" class="section band agents" aria-labelledby="agents-title">
+      <div class="container">
+        <div class="section-heading">
+          <h2 id="agents-title">接入你已经在用的 Agent</h2>
+          <p>沿用自己的账号和 CLI，在一个工作台管理这些连接。</p>
+        </div>
+        <ul class="agent-list" role="list">
+          <li><img src="media/codex.svg" alt="" width="16" height="16">Codex</li>
+          <li><img src="media/claude.svg" alt="" width="16" height="16">Claude Code</li>
+          <li><img src="media/gemini.svg" alt="" width="16" height="16">Gemini CLI</li>
+          <li><img src="media/opencode.svg" alt="" width="16" height="16">OpenCode</li>
+          <li><img src="media/copilot.svg" alt="" width="16" height="16">GitHub Copilot CLI</li>
+          <li><img src="media/qwen.svg" alt="" width="16" height="16">Qwen Code</li>
+          <li><img src="media/kimi.svg" alt="" width="16" height="16">Kimi Code CLI</li>
+          <li><img src="media/pi.svg" alt="" width="16" height="16">Pi</li>
+          <li><img src="media/antigravity.svg" alt="" width="16" height="16">Google Antigravity CLI</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="section band performance" aria-labelledby="performance-title">
+      <div class="container performance-inner">
+        <div class="local-copy">
+          <h2 id="performance-title">以低占用为目标</h2>
+          <p>Golang 编写核心服务，MyGo 构建桌面端，优先复用已运行的本地服务。</p>
+        </div>
+        <ul class="tech-list" role="list">
+          <li><img src="media/golang.svg" alt="" width="27" height="16">Golang</li>
+          <li><img src="media/mygo.svg" alt="" width="27" height="16">MyGo</li>
+        </ul>
+      </div>
+    </section>
+
+    <section id="modules" class="section band modules" aria-labelledby="modules-title">
+      <div class="container">
+        <div class="section-heading">
+          <h2 id="modules-title">从需求走到验收</h2>
+          <p>一个项目里可以回看已确认的规则、Agent 的修改和测试结果。</p>
+        </div>
+        <article class="module-panel" id="module-agent">
+          <div class="module-copy">
+            <p class="module-label">Agent 工作台</p>
+            <h3>对话和终端，按项目切换</h3>
+            <p>在对话里读 Markdown、看运行记录，也能进入原生 CLI 继续操作。</p>
+            <p class="module-note">从历史继续对话 · 兼容的 CLI 可恢复到终端</p>
+          </div>
+          <a class="module-preview preview-link" href="media/agent-workbench.svg">
+            <img src="media/agent-workbench.svg" alt="Agent 工作台的对话和原生终端并排对照" width="758" height="411" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="module-panel" id="module-bot">
+          <div class="module-copy">
+            <p class="module-label">Bot 工作台</p>
+            <h3>先把需求和规则谈清楚。</h3>
+            <p>用单聊厘清问题，用群聊分配角色和任务。确认后的上下文可以带到 Agent。</p>
+            <p class="module-note">Bot 单聊与群聊 · @ 成员和任务接力</p>
+          </div>
+          <a class="module-preview preview-link" href="media/bot-workbench.svg">
+            <img src="media/bot-workbench.svg" alt="Bot 工作台的角色列表、群聊和讨论记录" width="757" height="505" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="module-panel" id="module-test">
+          <div class="module-copy">
+            <p class="module-label">AI 测试平台</p>
+            <h3>用真实浏览器验收规则</h3>
+            <p>从需求起草用例，用表单或 YAML 编排步骤。失败时看实际步骤、截图和部署版本。</p>
+            <p class="module-note">Playwright 执行 · 参数传递 · 按原用例复测</p>
+          </div>
+          <a class="module-preview preview-link" href="media/testing-workbench.svg">
+            <img src="media/testing-workbench.svg" alt="AI 测试平台的项目导航、订单取消编排和步骤参数" width="757" height="463" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="module-panel" id="module-manage">
+          <div class="module-copy">
+            <p class="module-label">多 Agent 管理</p>
+            <h3>并行任务，各有工作区</h3>
+            <p>按项目整理会话与历史。为同一仓库的独立任务创建 Git worktree。</p>
+            <p class="module-note">批注变更 · 核对 Git 差异 · 确认合并</p>
+          </div>
+          <figure class="module-preview worktree-figure" aria-labelledby="worktree-caption">
+            <figcaption class="window-caption">
+              <span class="worktree-repository"><span id="worktree-caption">订单服务</span><code>main</code></span>
+              <span>Git worktree</span>
+            </figcaption>
+            <ul class="worktree-tasks" role="list">
+              <li class="worktree-task">
+                <div class="worktree-task-header">
+                  <span class="worktree-agent"><img src="media/codex.svg" alt="" width="16" height="16">Codex</span>
+                  <span class="worktree-status worktree-status-review">待审查</span>
+                </div>
+                <h4>修复订单取消</h4>
+                <dl class="worktree-details">
+                  <div><dt>分支</dt><dd><code>fix/order-cancel</code></dd></div>
+                  <div><dt>工作区</dt><dd><code>worktrees/order-cancel</code></dd></div>
+                </dl>
+              </li>
+              <li class="worktree-task">
+                <div class="worktree-task-header">
+                  <span class="worktree-agent"><img src="media/claude.svg" alt="" width="16" height="16">Claude Code</span>
+                  <span class="worktree-status">进行中</span>
+                </div>
+                <h4>补齐退款用例</h4>
+                <dl class="worktree-details">
+                  <div><dt>分支</dt><dd><code>test/refund-cases</code></dd></div>
+                  <div><dt>工作区</dt><dd><code>worktrees/refund-cases</code></dd></div>
+                </dl>
+              </li>
+            </ul>
+            <div class="worktree-review">
+              <div class="worktree-changes">
+                <strong>待审查的改动</strong>
+                <code>orders/cancel.go</code>
+                <span class="worktree-added" aria-label="新增 18 行">+18</span>
+                <span class="worktree-removed" aria-label="移除 4 行">−4</span>
+              </div>
+              <p>核对 Diff 并确认后，合并到 <code>main</code></p>
+            </div>
+          </figure>
+        </article>
+      </div>
+    </section>
+
+    <section id="workflow" class="section band workflow-band" aria-labelledby="workflow-title">
+      <div class="container">
+        <div class="section-heading">
+          <h2 id="workflow-title">以订单取消为例</h2>
+          <p>产品、研发和 QA 都能按同一条业务规则交接。</p>
+        </div>
+        <ol class="workflow" role="list">
+          <li><h3>确认规则</h3><p>在 Bot 确定付款后 15 分钟内可以取消。</p></li>
+          <li><h3>实现与审查</h3><p>Agent 按规则修改，在合并前检查差异。</p></li>
+          <li><h3>浏览器验收</h3><p>生成订单，并用同一个订单号验证结果。</p></li>
+          <li><h3>修复与复测</h3><p>从失败证据定位问题，按原用例复测。</p></li>
+        </ol>
+      </div>
+    </section>
+
+    <section id="local" class="section band local" aria-labelledby="local-title">
+      <div class="container">
+        <div class="section-heading">
+          <h2 id="local-title"><span class="desktop-copy">数据留在本机，任务留在后台</span><span class="mobile-copy">本地数据与后台运行</span></h2>
+        </div>
+        <div class="local-grid">
+          <article class="local-copy">
+            <h3>数据留在本机</h3>
+            <p>项目、会话和测试产物由本地服务保存。模型请求通过你配置的连接处理。</p>
+          </article>
+          <article class="local-copy">
+            <h3>后台 7×24 小时待命</h3>
+            <p>电脑和服务保持运行时，关闭窗口后任务仍可继续。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="faq" class="section band" aria-labelledby="faq-title">
+      <div class="container faq">
+        <h2 id="faq-title">常见问题</h2>
+        <div class="faq-list">
+          <details open>
+            <summary>必须换掉我现在用的模型账号吗？<img src="media/chevron-down.svg" alt="" width="13" height="13"></summary>
+            <p>用你已有的账号连接支持的 CLI。其余模型能力随当前连接提供。</p>
+          </details>
+          <details>
+            <summary>切换 Agent 后怎样接着做？<img src="media/chevron-down.svg" alt="" width="13" height="13"></summary>
+            <p>可以打开原会话继续聊，也可以从代理对话历史把上下文交给另一个 Agent。原生终端恢复取决于对应 CLI 的能力。</p>
+          </details>
+          <details>
+            <summary>测试失败后会留下什么？<img src="media/chevron-down.svg" alt="" width="13" height="13"></summary>
+            <p>报告保留用例版本、运行配置、失败步骤和已有的截图或轨迹。修复后可以沿用原用例复测。</p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <a class="wordmark" href="#top"><img src="assets/yqm-bot.webp" alt="" width="22" height="22">YQM Bot</a>
+      <p>用爱发电 · Claude Code 和 DeepSeek 辅助开发</p>
+      <a class="footer-link" href="https://github.com/weiximei/yqm-bot">GitHub ↗</a>
+    </div>
+  </footer>
+</body>
+</html>
