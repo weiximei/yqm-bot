@@ -1,0 +1,446 @@
+/* Figma 页 08 的工作台布局。全局主题及控件密度来自根节点。 */
+.testing-page {
+  --testing-main-start: 28px;
+  --testing-main-end: calc(24px + var(--workspace-navigation-clearance, 56px));
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  min-height: 0;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--background);
+  color: var(--foreground);
+}
+.testing-sidebar {
+  --sidebar-padding-inline: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-block: 16px;
+  padding-inline: var(--sidebar-padding-inline);
+  min-height: 0;
+  background: var(--material-sidebar);
+}
+.testing-sidebar-heading {
+  flex: none;
+}
+.testing-page[data-desktop-window-layout] {
+  --testing-window-left: var(--workspace-window-controls-width, 0px);
+  --testing-window-right: var(--mygo-titlebar-inset-right, 0px);
+  --testing-sidebar-button-start: max(16px, calc(var(--testing-window-left) + 8px));
+  --testing-sidebar-button-end: calc(var(--testing-sidebar-button-start) + 36px);
+  --testing-toolbar-end: calc(
+    var(--testing-window-right) + var(--testing-compact-navigation-width, 0px) + 14px
+  );
+  position: relative;
+}
+.testing-page[data-desktop-window-layout] .testing-sidebar {
+  gap: 10px;
+  padding-block-start: 0;
+  background: var(--sidebar);
+}
+.testing-page[data-desktop-window-layout] .testing-sidebar-heading {
+  --app-region: drag;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: max(52px, var(--workspace-window-controls-height, 0px));
+  padding-left: max(0px, calc(var(--testing-window-left) + 13px - 16px));
+}
+.testing-page[data-desktop-window-layout] .testing-sidebar-heading h1 {
+  flex: 1;
+  white-space: nowrap;
+}
+.testing-page[data-desktop-window-layout] .testing-sidebar-heading .testing-icon {
+  width: 18px;
+  height: 18px;
+}
+.testing-page[data-desktop-window-layout] .testing-sidebar-toggle {
+  --app-region: no-drag;
+  width: 28px;
+  height: 28px;
+  margin-inline-end: -6px;
+  padding: 0;
+}
+:where([data-inset-traffic-lights])
+  .testing-page[data-desktop-window-layout]
+  .testing-sidebar-heading {
+  /* 原生交通灯与右侧开关之间的空白继承标题区的拖动行为。 */
+  justify-content: flex-end;
+}
+:where([data-inset-traffic-lights])
+  .testing-page[data-desktop-window-layout]
+  .testing-sidebar-heading
+  h1 {
+  display: none;
+}
+:where([data-inset-traffic-lights])
+  .testing-page[data-desktop-window-layout]
+  .testing-sidebar-toggle {
+  margin-inline-end: 0;
+}
+.testing-sidebar-toggle-icon {
+  width: 13.333px;
+  height: 13.333px;
+  background: currentColor;
+  mask-repeat: no-repeat;
+  mask-position: center;
+  mask-size: contain;
+}
+.testing-sidebar-divider {
+  height: 1px;
+  flex: none;
+  background: var(--border);
+}
+.testing-project-list-heading {
+  flex: none;
+}
+.testing-page[data-desktop-window-layout] .testing-project-list-heading {
+  min-height: 28px;
+  padding-top: 0;
+  border-top: 0;
+  font-size: 11px;
+}
+.testing-page[data-desktop-window-layout] .testing-project-list-heading button {
+  width: 28px;
+  height: 28px;
+}
+.testing-project-run-count {
+  margin-inline-start: auto;
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+.testing-page[data-desktop-window-layout] .testing-nav-button {
+  gap: 8px;
+}
+.testing-page[data-desktop-window-layout] .testing-dashboard-nav-button .testing-icon {
+  width: 15px;
+  height: 15px;
+}
+.testing-page[data-desktop-window-layout] .testing-nav-button[aria-current='page'] {
+  background: var(--hover);
+}
+.testing-page[data-sidebar-collapsed] {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.testing-page[data-sidebar-collapsed] .testing-sidebar {
+  position: absolute;
+  z-index: 1;
+  inset: 0 auto auto 0;
+  padding: 0;
+  background: transparent;
+}
+.testing-page[data-sidebar-collapsed] .testing-sidebar-heading {
+  padding-left: var(--testing-sidebar-button-start);
+}
+.testing-page[data-sidebar-collapsed] .testing-toolbar {
+  padding-left: max(0px, calc(var(--testing-sidebar-button-end) - var(--testing-main-start)));
+}
+.testing-page[data-desktop-window-layout] .testing-toolbar {
+  --app-region: drag;
+  padding-right: max(0px, calc(var(--testing-toolbar-end) - var(--testing-main-end)));
+}
+.testing-page[data-desktop-window-layout] .testing-system-usage {
+  --app-region: no-drag;
+  flex: none;
+}
+:where([data-dock='compact']) .testing-page[data-desktop-window-layout] .testing-system-usage {
+  display: none;
+}
+.testing-nav-button {
+  justify-content: flex-start;
+  color: var(--muted-foreground);
+  min-width: 0;
+  height: 34px;
+  padding-inline: 8px !important;
+}
+.testing-nav-button[aria-current='page'] {
+  color: var(--foreground);
+  background: var(--sidebar-item-selected);
+}
+.testing-icon {
+  inline-size: 16px;
+  block-size: 16px;
+  display: inline-block;
+  flex-shrink: 0;
+  background: currentColor;
+  mask-repeat: no-repeat;
+  mask-position: center;
+  mask-size: contain;
+}
+.testing-monogram {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--primary);
+  background: var(--secondary);
+  font-weight: 600;
+}
+.testing-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding-inline-start: var(--testing-main-start);
+  padding-inline-end: var(--testing-main-end);
+}
+.testing-toolbar {
+  min-height: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.testing-scroll {
+  min-height: 0;
+  overflow: auto;
+  /* 滚动条延伸到视口右缘，正文在滚动区内继续为悬浮导航留位。 */
+  margin-inline-end: calc(-1 * var(--testing-main-end));
+  padding-inline-end: var(--testing-main-end);
+  padding-bottom: 20px;
+}
+.testing-section {
+  display: grid;
+  align-content: start;
+  gap: 16px;
+  padding-top: 16px;
+  font-size: 12px;
+}
+.testing-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.testing-heading h2 {
+  font-size: 20px;
+  font-weight: 500;
+  line-height: 30px;
+}
+.testing-heading p,
+.testing-muted {
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.testing-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+/* 使用 Figma 动作图标的按钮保留现有密度，统一图标与文案的间距。 */
+[data-slot='button']:has(> .testing-action-icon) {
+  gap: 4px;
+}
+.testing-panel {
+  min-width: 0;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px;
+}
+.testing-panel h3 {
+  font-size: 16px;
+  font-weight: 500;
+}
+.testing-panel-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.testing-panel-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  min-height: 62px;
+  padding-block: 8px;
+}
+.testing-panel-row + .testing-panel-row {
+  border-top: 1px solid var(--border);
+}
+.testing-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.testing-meta {
+  display: grid;
+  grid-template-columns: minmax(84px, 120px) minmax(0, 1fr);
+  gap: 10px 14px;
+  margin-block: 14px;
+}
+.testing-meta dt {
+  color: var(--muted-foreground);
+}
+.testing-meta dd {
+  overflow-wrap: anywhere;
+}
+.testing-table-wrap {
+  overflow: auto;
+}
+.testing-table {
+  width: 100%;
+  min-width: 500px;
+  text-align: start;
+  border-collapse: collapse;
+}
+.testing-table th,
+.testing-table td {
+  text-align: start;
+  padding: 14px 10px 14px 0;
+  border-bottom: 1px solid var(--border);
+}
+.testing-table th {
+  color: var(--muted-foreground);
+  font-weight: 400;
+}
+.testing-table tr:last-child td {
+  border-bottom: 0;
+}
+.testing-empty {
+  color: var(--muted-foreground);
+  padding: 28px 0;
+}
+.testing-dialog-body {
+  display: grid;
+  gap: 13px;
+}
+.testing-field {
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+}
+.testing-dialog-actions {
+  display: flex;
+  margin-top: 7px;
+  justify-content: flex-end;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.testing-hero {
+  background:
+    radial-gradient(
+      ellipse at 95% -10%,
+      color-mix(in srgb, var(--primary) 19%, transparent),
+      transparent 46%
+    ),
+    var(--card);
+}
+@media (max-width: 900px) {
+  .testing-page {
+    --testing-main-start: 16px;
+    grid-template-columns: 200px minmax(0, 1fr);
+  }
+  .testing-page[data-desktop-window-layout]:not([data-sidebar-collapsed]) {
+    grid-template-columns: 240px minmax(0, 1fr);
+  }
+  .testing-grid {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 640px) {
+  .testing-page {
+    --testing-main-start: 12px;
+    --testing-main-end: 12px;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .testing-sidebar {
+    --sidebar-padding-inline: 12px;
+    padding-block: 10px 6px;
+    gap: 4px;
+  }
+  .testing-page[data-desktop-window-layout]:not([data-sidebar-collapsed]) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .testing-page[data-desktop-window-layout] .testing-sidebar-heading h1 {
+    flex: 0 1 auto;
+  }
+  :where([data-inset-traffic-lights])
+    .testing-page[data-desktop-window-layout]
+    .testing-sidebar-heading {
+    justify-content: flex-start;
+  }
+  .testing-page[data-desktop-window-layout] .testing-system-usage {
+    display: none;
+  }
+  .testing-page[data-desktop-window-layout]:not([data-sidebar-collapsed]) .testing-toolbar {
+    padding-right: 0;
+  }
+  .testing-sidebar .testing-sidebar-nav {
+    --sidebar-padding-inline: 0px;
+    flex-direction: row;
+    scrollbar-gutter: auto;
+  }
+  .testing-sidebar-nav > div {
+    display: none;
+  }
+  .testing-page[data-desktop-window-layout] .testing-project-list-heading {
+    display: flex;
+    gap: 4px;
+  }
+  .testing-section {
+    padding-top: 6px;
+  }
+}
+.testing-select {
+  min-width: 0;
+  height: var(--control-height);
+  padding: 0 9px;
+  color: var(--foreground);
+  background: var(--secondary);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.testing-select:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.testing-sidebar [data-slot='select-trigger'] {
+  min-height: 36px;
+  border-radius: 6px;
+}
+.testing-scroll [data-slot='button'],
+.testing-sidebar [data-slot='button'] {
+  border-radius: 6px;
+}
+
+/* 测试编排使用当前 Web 画板的窄项目导航与独立内容间距。 */
+@media (min-width: 901px) {
+  .testing-page[data-flow-layout]:not([data-desktop-window-layout]) {
+    --testing-main-start: 20px;
+    grid-template-columns: 205px minmax(0, 1fr);
+  }
+}
+
+.testing-page[data-flow-layout]:not([data-desktop-window-layout])
+  .testing-nav-button[aria-current='page'] {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+
+.testing-page[data-flow-layout]:not([data-desktop-window-layout]) .testing-toolbar {
+  min-height: 40px;
+}
+.testing-page[data-flow-layout]:not([data-desktop-window-layout]) .testing-section {
+  padding-top: 6px;
+}
+
+.testing-icon.testing-flow-icon {
+  mask-size: auto;
+}

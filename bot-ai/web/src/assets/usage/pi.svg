@@ -1,0 +1,12 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="20" height="20" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="Brand/Pi" clip-path="url(#clip0_0_640)">
+<path id="Vector" d="M15 10H10V5H0V0H15V10Z" fill="#F3F3F5"/>
+<path id="Vector_2" d="M20 20H15V10H20V20Z" fill="#F3F3F5"/>
+<path id="Vector_3" d="M5 20H-4.47035e-07V5H5V10H10V15H5V20Z" fill="#F3F3F5"/>
+</g>
+<defs>
+<clipPath id="clip0_0_640">
+<rect width="20" height="20" fill="white"/>
+</clipPath>
+</defs>
+</svg>
