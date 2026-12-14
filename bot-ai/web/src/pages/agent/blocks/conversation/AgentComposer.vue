@@ -3,31 +3,26 @@
  * 正文和附件由父级控制，发出发送、保存和停止事件，并通过 focus() 支持恢复正文焦点。
  */
 import { computed, ref, useTemplateRef } from 'vue'
-import { FileText, Paperclip, Save, Square, X } from '@lucide/vue'
-import AgentIcon from '../shared/AgentIcon.vue'
+import { Square } from '@lucide/vue'
 import type { PermissionChoice, PermissionTarget } from '@/services/ai-permissions'
 import ConnectionPermissionMenu from '@/components/business/conversation/ConnectionPermissionMenu.vue'
 import CliCommandMenu from '@/components/business/conversation/CliCommandMenu.vue'
 import type { NativeCommand } from '@/services/native-conversation'
 import WorktreeGlyph from '@/components/business/workspace/WorktreeGlyph.vue'
 import { Button } from '@/components/ui/button'
+import ConversationFileCard from '@/components/business/conversation/ConversationFileCard.vue'
+import ConversationActionsMenu from '@/components/business/conversation/ConversationActionsMenu.vue'
 import {
-  Attachment,
-  AttachmentAction,
-  AttachmentActions,
-  AttachmentContent,
-  AttachmentMedia,
-  AttachmentTitle
-} from '@/components/ui/attachment'
-import { InputGroup, InputGroupAddon } from '@/components/ui/input-group'
+  attachmentAction,
+  ConversationActionId,
+  type ConversationAction
+} from '@/components/business/conversation/conversation-actions'
+import ConversationFileIcon from '@/components/business/conversation/ConversationFileIcon.vue'
+import WorkspaceFilePicker from '@/components/business/conversation/WorkspaceFilePicker.vue'
+import { WorkspaceFileOwner } from '@/services/workspace-files'
+import { InputGroupAddon } from '@/components/ui/input-group'
+import ConversationComposer from '@/components/business/conversation/ConversationComposer.vue'
 import ConversationTextInput from '@/components/business/conversation/ConversationTextInput.vue'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuTrigger
-} from '@/components/ui/dropdown-menu'
 
 /** 当前会话可用能力与执行状态。 */
 const props = defineProps<{
@@ -59,19 +54,45 @@ const emit = defineEmits<{
   /** 停止本轮。 */ stop: []
 }>()
 /** 文件选择控件，保留浏览器明确授权的 File 对象。 */ const picker = useTemplateRef('picker')
+/** 工作区文件选择与本机系统选择器协调。 */ const workspacePicker =
+  useTemplateRef('workspacePicker')
+/** 取消附件操作可返回加号菜单的入口。 */
+const workspaceActions = useTemplateRef('workspaceActions')
+/** 当前 Agent 的附件和保存草稿操作，供加号与斜杠菜单共用。 */
+const actions = computed<ConversationAction[]>(() => [
+  attachmentAction((range) =>
+    workspacePicker.value?.openSearch(
+      '',
+      range,
+      range ? undefined : () => workspaceActions.value?.focus()
+    )
+  ),
+  {
+    id: ConversationActionId.SaveDraft,
+    label: '保存草稿',
+    disabled: !props.dirty || props.busy,
+    select: () => emit('save')
+  }
+])
 /** 文本区域组件，用于快捷操作聚焦。 */ const input = useTemplateRef('message')
 /** 本次附件校验失败的提示。 */ const error = ref('')
 /** 有内容且当前可以发送。 */
 const ready = computed(
-  () => !props.busy && !props.running && (!!text.value.trim() || files.value.length > 0)
+  () =>
+    !props.busy &&
+    !props.running &&
+    !workspacePicker.value?.open &&
+    (!!text.value.trim() || files.value.length > 0)
 )
 
 /** 核对本机选中文件数量和总量，与执行请求有界限制对应。
- * @param selected 浏览器明确选中或拖入的文件。
+ * @param selected 浏览器或工作区明确选中的文件。
+ * @param replace 重新选择时替换的旧快照。
+ * @returns 是否已经写入本草稿。
  */
-function add(selected: readonly File[]): void {
-  if (props.running) return
-  const values = [...files.value, ...selected]
+function add(selected: readonly File[], replace?: File): boolean {
+  if (props.running || props.busy || !selected.length) return false
+  const values = [...files.value.filter((file) => file !== replace), ...selected]
   const images = values.filter((file) => file.type.startsWith('image/'))
   const textFiles = values.filter((file) => !file.type.startsWith('image/'))
   if (
@@ -84,7 +105,7 @@ function add(selected: readonly File[]): void {
     )
   ) {
     error.value = '最多附加 3 张 PNG、JPEG 或 GIF 图片，每张至多 2 MiB。'
-    return
+    return false
   }
   if (
     textFiles.length > 6 ||
@@ -92,20 +113,24 @@ function add(selected: readonly File[]): void {
     textFiles.reduce((sum, file) => sum + file.size, 0) > 18_000
   ) {
     error.value = '每次可附加最多 6 个非空文本文件，合计不超过 18 KB。'
-    return
+    return false
   }
   files.value = values
   error.value = ''
+  return true
 }
 
 /** 浏览器选择返回后保存授权的文件对象，允许再次选中相同文件。
  * @param event 文件输入事件。
+ * @returns 选中文件和焦点处理结束。
  */
-function picked(event: Event): void {
+async function picked(event: Event): Promise<void> {
   const field = event.currentTarget
   if (!(field instanceof HTMLInputElement)) return
-  add(Array.from(field.files ?? []))
+  const accepted = add(Array.from(field.files ?? []))
   field.value = ''
+  if (accepted) await workspacePicker.value?.finishBrowse()
+  else await workspacePicker.value?.cancelBrowse()
 }
 
 /** 保留拖入文件，正文粘贴仍使用原生行为。
@@ -146,92 +171,76 @@ defineExpose({ focus })
       tabindex="-1"
       aria-label="选择图片或文本附件"
       @change="picked"
+      @cancel="workspacePicker?.cancelBrowse()"
     />
-    <InputGroup
-      class="agent-composer gap-2 rounded-xl border-border bg-muted p-2 shadow-none dark:bg-muted"
-    >
-      <CliCommandMenu
+    <ConversationComposer>
+      <WorkspaceFilePicker
+        ref="workspacePicker"
         v-model="text"
-        :connection="permissionTarget"
-        :commands="commands"
-        :skill-scope="{ workspaceId }"
-        :active="active"
-        :disabled="running || busy || waiting"
-        v-slot="{ controls, activeOption }"
+        :scope="{ owner: WorkspaceFileOwner.Agent, id: permissionTarget.id }"
+        :context="workspaceId"
+        :files="files"
+        :accept="(file, replace) => add([file], replace)"
+        :disabled="running || busy || waiting || !active"
+        v-slot="{ open, controls: fileControls, activeOption: fileOption }"
+        @browse="picker?.click()"
       >
-        <ConversationTextInput
-          ref="message"
+        <CliCommandMenu
           v-model="text"
-          maxlength="20000"
-          rows="1"
-          aria-label="Agent 消息内容"
-          aria-autocomplete="list"
-          :aria-controls="controls"
-          :aria-activedescendant="activeOption"
-          :readonly="waiting"
-          :placeholder="
-            waiting
-              ? '请先处理上方反馈请求，也可以停止执行。'
-              : followUp
-                ? worktree
-                  ? '在当前工作区继续…'
-                  : '继续处理的补充要求…'
-                : '描述任务，或附加文件…'
-          "
-          class="min-h-5 px-0 text-xs leading-5"
-          @send="ready && emit('send')"
-          @paste="paste"
-        />
-      </CliCommandMenu>
-      <div v-if="files.length" class="flex flex-wrap gap-1">
-        <Attachment
+          :connection="permissionTarget"
+          :commands="commands"
+          :actions="actions"
+          :skill-scope="{ workspaceId }"
+          :active="active"
+          :disabled="running || busy || waiting || open"
+          v-slot="{ controls, activeOption }"
+        >
+          <ConversationTextInput
+            ref="message"
+            v-model="text"
+            maxlength="20000"
+            rows="1"
+            aria-label="Agent 消息内容"
+            aria-autocomplete="list"
+            :aria-controls="fileControls ?? controls"
+            :aria-activedescendant="fileOption ?? activeOption"
+            :readonly="waiting"
+            :placeholder="
+              waiting
+                ? '请先处理上方反馈请求，也可以停止执行。'
+                : followUp
+                  ? worktree
+                    ? '在当前工作区继续…'
+                    : '继续处理的补充要求…'
+                  : '描述任务，或附加文件…'
+            "
+            class="min-h-5 px-0 text-[13px] leading-5"
+            @send="ready && emit('send')"
+            @paste="paste"
+          />
+        </CliCommandMenu>
+      </WorkspaceFilePicker>
+      <div v-if="files.length" class="flex flex-wrap gap-2">
+        <ConversationFileCard
           v-for="(file, index) in files"
           :key="index"
-          size="xs"
-          class="min-w-0 max-w-56 flex-nowrap bg-surface"
-        >
-          <AttachmentMedia class="size-4 bg-transparent">
-            <FileText class="size-3" aria-hidden="true" />
-          </AttachmentMedia>
-          <AttachmentContent>
-            <AttachmentTitle>{{ file.name }}</AttachmentTitle>
-          </AttachmentContent>
-          <AttachmentActions>
-            <AttachmentAction
-              :disabled="running"
-              :aria-label="'移除 ' + file.name"
-              @click="
-                files = files.filter((_, position) => position !== index);
-                error = ''
-              "
-            >
-              <X />
-            </AttachmentAction>
-          </AttachmentActions>
-        </Attachment>
+          :file="file"
+          :disabled="running || busy"
+          @remove="
+            files = files.filter((_, position) => position !== index);
+            error = ''
+          "
+          @reselect="workspacePicker?.openSearch($event)"
+        />
       </div>
       <p v-if="error" role="alert" class="text-xs text-danger">{{ error }}</p>
       <InputGroupAddon align="block-end" class="flex-wrap gap-3 p-0">
-        <DropdownMenu v-if="!running">
-          <DropdownMenuTrigger as-child>
-            <Button
-              type="button"
-              variant="secondary"
-              size="icon"
-              class="rounded-full bg-[var(--color-input-action-bg)]"
-              aria-label="输入功能"
-              ><AgentIcon name="composerAdd"
-            /></Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" side="top">
-            <DropdownMenuItem @select="picker?.click()"
-              ><Paperclip />附加图片或文本文件</DropdownMenuItem
-            >
-            <DropdownMenuItem :disabled="!dirty || busy" @select="emit('save')"
-              ><Save />保存草稿</DropdownMenuItem
-            >
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <ConversationActionsMenu
+          v-if="!running"
+          ref="workspaceActions"
+          :actions="actions"
+          :disabled="busy || waiting"
+        />
         <span
           v-if="worktree"
           class="inline-flex items-center gap-1 rounded-[5px] bg-surface px-2 py-1 text-[11px] text-muted-foreground"
@@ -259,14 +268,15 @@ defineExpose({ focus })
         >
           <Square class="size-4" :stroke-width="1.5" />{{ stopping ? '正在停止…' : '停止执行' }}
         </Button>
-        <Button v-else type="submit" :disabled="!ready"><AgentIcon name="arrow" />发送</Button>
+        <Button
+          v-else
+          type="submit"
+          size="sm"
+          class="rounded-md disabled:bg-hover disabled:text-muted-foreground disabled:opacity-100"
+          :disabled="!ready"
+          ><ConversationFileIcon name="send" />发送</Button
+        >
       </InputGroupAddon>
-    </InputGroup>
+    </ConversationComposer>
   </form>
 </template>
-
-<style scoped>
-.agent-composer {
-  align-items: stretch;
-}
-</style>

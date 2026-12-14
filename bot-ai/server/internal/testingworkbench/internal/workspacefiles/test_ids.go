@@ -12,6 +12,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/workbench/workspace/fileaccess"
 )
 
 const (
@@ -56,14 +58,14 @@ type SourceTestIDs struct {
 //
 //	evidence, err := workspacefiles.FindTestIDs(ctx, workspace.Root, "orders 查找订单状态")
 func FindTestIDs(ctx context.Context, root, goal string) (SourceTestIDs, error) {
-	folder, err := OpenDirectory(ctx, root, "")
+	folder, err := fileaccess.OpenDirectory(ctx, root, "")
 	if err != nil {
 		return SourceTestIDs{}, err
 	}
 	defer folder.Close()
 	search := sourceSearch{entries: sourceEntryLimit, terms: sourceTerms(goal)}
 	err = search.scanFolder(ctx, folder, "")
-	if errors.Is(err, ErrScanLimit) {
+	if errors.Is(err, fileaccess.ErrScanLimit) {
 		search.partial = true
 	} else if err != nil {
 		return SourceTestIDs{}, err
@@ -95,10 +97,10 @@ type sourceSearch struct {
 // scanFolder 遍历一层，排除隐藏目录、生成目录、测试夹具和符号链接。
 func (s *sourceSearch) scanFolder(ctx context.Context, folder *os.Root, relative string) error {
 	var dirs []string
-	err := Scan(ctx, folder, &s.entries, func(entry fs.DirEntry) error {
+	err := fileaccess.Scan(ctx, folder, &s.entries, func(entry fs.DirEntry) error {
 		name := entry.Name()
 		candidate := path.Join(relative, name)
-		if !ValidRelative(candidate) {
+		if !fileaccess.ValidRelative(candidate) {
 			return nil
 		}
 		if entry.IsDir() {
@@ -134,14 +136,14 @@ func (s *sourceSearch) scanFolder(ctx context.Context, folder *os.Root, relative
 
 // scanChild 固定子目录句柄，发现不可读的目录时继续扫描同层其他候选。
 func (s *sourceSearch) scanChild(ctx context.Context, parent *os.Root, name, relative string) error {
-	folder, err := OpenChild(parent, name)
+	folder, err := fileaccess.OpenChild(parent, name)
 	if err != nil {
 		s.partial = true
 		return nil
 	}
 	defer folder.Close()
 	err = s.scanFolder(ctx, folder, relative)
-	if errors.Is(err, ErrUnavailable) {
+	if errors.Is(err, fileaccess.ErrUnavailable) {
 		s.partial = true
 		return nil
 	}
@@ -152,10 +154,10 @@ func (s *sourceSearch) scanChild(ctx context.Context, parent *os.Root, name, rel
 func (s *sourceSearch) inspectFile(folder *os.Root, name, relative string) error {
 	remaining := sourceReadLimit - s.read
 	if s.files >= sourceFileLimit || remaining < sourceFileSizeLimit+1 {
-		return ErrScanLimit
+		return fileaccess.ErrScanLimit
 	}
 	s.files++
-	data, err := ReadRegular(folder, name, sourceFileSizeLimit)
+	data, err := fileaccess.ReadRegular(folder, name, sourceFileSizeLimit)
 	s.read += len(data)
 	if err != nil || len(data) > sourceFileSizeLimit || !utf8.Valid(data) {
 		s.partial = true

@@ -17,8 +17,9 @@ type flowProposal struct {
 
 // flowProposalMember 为三种提案共用顺序和绑定字段，服务检查 id 与 case 是否互斥。
 type flowProposalMember struct {
-	Member             // 已有引用、绑定和用途。
-	Case   *Definition `json:"case,omitempty"` // 可执行的新用例定义，已有引用及待补项留空。
+	Member                  // 已有引用、绑定和用途。
+	Case        *Definition `json:"case,omitempty"`        // 可执行的新用例定义，已有引用及待补项留空。
+	SampleSteps []int       `json:"sampleSteps,omitempty"` // 新用例中用户可换掉的自由文本示例步骤。
 }
 
 // draftFlow 先取项目候选和定位依据，模型结束后再原子提交涉及的资产。
@@ -33,7 +34,7 @@ func (s *Service) draftFlow(ctx context.Context, request DraftRequest, progress 
 		return Asset{}, err
 	}
 	progress.mark(DraftReferencesStage)
-	assets, err := s.repo.flowCandidates(ctx, projectID)
+	data, err := s.loadDraftData(ctx, project, request.DraftReferences)
 	if err != nil {
 		return Asset{}, err
 	}
@@ -58,17 +59,18 @@ func (s *Service) draftFlow(ctx context.Context, request DraftRequest, progress 
 	for _, id := range observed {
 		locators[newDraftLocator(id, TestID, "")] = struct{}{}
 	}
-	prompt := flowDraftPrompt(assets, prior)
+	prompt := flowDraftPrompt(data.cases, prior) + data.prompt() +
+		"只从唯一可用的前序输出提出绑定；例如 selectedOrder 使用 {{orderId}}。业务标识不能写成常量。信息不足时让该参数由运行者确认。上传只使用登记夹具。自由文本样例可在对应环节的 sampleSteps 列出从 1 开始的步骤号。"
 	modelGoal := goal + source
 	if request.Page != nil {
 		ids, _ := json.Marshal(observed)
 		modelGoal += fmt.Sprintf("\n\n选定的起始页面：%s\n已观察的 data-testid：%s", request.Page.Path, ids)
 	}
 	var proposal flowProposal
-	if err := s.requestDraftJSON(ctx, request.ConnectionID, prompt, modelGoal, &proposal, progress); err != nil {
+	if err := s.requestDraftJSON(ctx, request.ConnectionID, nil, prompt, modelGoal, &proposal, progress); err != nil {
 		return Asset{}, err
 	}
-	return s.saveFlowProposal(ctx, projectID, goal, module, prior, assets, locators, request.Page, proposal, progress)
+	return s.saveFlowProposal(ctx, projectID, goal, module, prior, data, locators, request.Page, proposal, progress)
 }
 
 // resumableFlow 核对补齐目标和修订，仅允许继续缺少引用的历史草稿。
@@ -120,7 +122,7 @@ open、http_status 和 url_equals 的 value 为以 / 开头的已知同源路径
 }
 
 // saveFlowProposal 在资产写入锁内再次检查引用、绑定和修订，保证 YAML 与数据库一同提交或恢复。
-func (s *Service) saveFlowProposal(ctx context.Context, projectID, goal, module string, prior Asset, candidates []Asset, locators map[draftLocator]struct{}, page *DraftPage, proposal flowProposal, progress draftProgress) (Asset, error) {
+func (s *Service) saveFlowProposal(ctx context.Context, projectID, goal, module string, prior Asset, data draftData, locators map[draftLocator]struct{}, page *DraftPage, proposal flowProposal, progress draftProgress) (Asset, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var project Project
@@ -140,11 +142,12 @@ func (s *Service) saveFlowProposal(ctx context.Context, projectID, goal, module 
 	if len(prior.Draft.Members) > 0 && len(proposal.Members) != len(prior.Draft.Members) {
 		return Asset{}, invalid("AI 未按原顺序补齐环节，请重试")
 	}
-	available := make(map[string]Asset, len(candidates))
-	for _, candidate := range candidates {
+	available := make(map[string]Asset, len(data.cases))
+	for _, candidate := range data.cases {
 		available[candidate.ID] = candidate
 	}
 	draft := proposal.Definition
+	draft.DataSources = nil
 	draft.Name, draft.Goal = strings.TrimSpace(draft.Name), goal
 	draft.StepDelayMS = prior.Draft.StepDelayMS
 	if module != "" {
@@ -185,7 +188,12 @@ func (s *Service) saveFlowProposal(ctx context.Context, projectID, goal, module 
 			if def.Module == "" {
 				def.Module = draft.Module
 			}
-			if err := validateGeneratedFlowCase(def, goal, locators, page); err != nil {
+			def.DataSources = nil
+			err := data.completeCase(&def, "", suggestion.SampleSteps)
+			if err == nil {
+				err = validateGeneratedFlowCase(def, goal, locators, page)
+			}
+			if err != nil {
 				member = missingFlowMember(Member{}, strings.TrimSuffix(err.Error(), ": "+ErrInput.Error()))
 				break
 			}
@@ -199,6 +207,9 @@ func (s *Service) saveFlowProposal(ctx context.Context, projectID, goal, module 
 			member = missingFlowMember(member, "补充这一环节的页面、操作和预期")
 		}
 		draft.Members[i] = member
+	}
+	if err := s.completeFlowData(ctx, &draft, prior.Draft, available, generated, goal); err != nil {
+		return Asset{}, err
 	}
 	if err := validateDraft(Flow, draft, false); err != nil {
 		return Asset{}, err
@@ -244,7 +255,7 @@ func validateGeneratedFlowCase(def Definition, goal string, locators map[draftLo
 	if err := validateDraft(Case, def, true); err != nil {
 		return err
 	}
-	for _, step := range def.Steps {
+	for i, step := range def.Steps {
 		for _, locator := range []draftLocator{newDraftLocator(step.Target, step.Locator, step.Role), newDraftLocator(step.Scope, step.ScopeLocator, step.ScopeRole)} {
 			if !knownSourceLocator(locator, locators) && !strings.Contains(goal, locator.value) {
 				return invalid("用例缺少有依据的操作定位")
@@ -261,6 +272,11 @@ func validateGeneratedFlowCase(def Definition, goal string, locators map[draftLo
 				return invalid("用例缺少有依据的站内路径")
 			}
 		case TextEquals, Fill, SelectOption:
+			if step.Action == Fill && (stepParameter.MatchString(step.Value) || slices.ContainsFunc(def.DataSources, func(source DraftDataSource) bool {
+				return source.Kind == DraftDataSample && source.Step == i+1
+			})) {
+				continue
+			}
 			if step.Value != "" && !strings.Contains(goal, step.Value) {
 				return invalid("用例缺少有依据的输入值或预期文本")
 			}

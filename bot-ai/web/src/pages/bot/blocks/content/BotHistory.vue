@@ -100,6 +100,12 @@ import {
   type TestDevelopmentTask,
   type TestRequirement
 } from '@/services/testing-types'
+import {
+  verifyWorkspaceFiles,
+  workspaceAttachment,
+  WorkspaceFileOwner,
+  type WorkspaceFileScope
+} from '@/services/workspace-files'
 import BotComposer from './BotComposer.vue'
 import CreateWorktreeDialog from '@/components/business/workspace/CreateWorktreeDialog.vue'
 import { ReviewRecipientKind, type ReviewReceipt } from '@/services/worktree-comments'
@@ -147,7 +153,6 @@ const emit = defineEmits<{
   /** Go 已受理或读取到结算结果，无载荷。 */ changed: []
   /** 请页面打开当前助手的配置。 */ configure: [botId: string]
   /** 请应用打开公共 AI 设置。 */ openSettings: []
-  /** 当前会话设置打开时供全局导航避让。 */ conversationPanel: [open: boolean]
 }>()
 /** 与 Bot 首页共用的草稿、访问记录和后台活动。 */
 const windowState = inject(botWindowKey) ?? useBotWindow()
@@ -360,6 +365,12 @@ async function openTaskWorktree(existing = false): Promise<void> {
 async function sendInTaskWorktree(item: Workspace): Promise<void> {
   taskWorkspaces.value = [...taskWorkspaces.value.filter((entry) => entry.id !== item.id), item]
   const requested = taskIsolation.value
+  if (requested && !requested.queued && attachments.value.some(workspaceAttachment)) {
+    taskIsolation.value = undefined
+    pendingWorktree.value = item
+    await submitChat()
+    return
+  }
   if (requested) {
     taskIsolation.value = undefined
     const input = { ...requested.input, worktreeId: item.id, id: crypto.randomUUID() }
@@ -550,6 +561,13 @@ const liveTurns = computed(() =>
 )
 /** 首轮受理后即可定位该会话，历史读回前使用流返回的 ID。 */
 const currentThread = computed(() => thread.value || liveTurns.value[0]?.conversationId || '')
+/** Bot 文件检索使用历史会话身份，显式切换任务时携带最新任务登记。 */
+const chatFileScope = computed<WorkspaceFileScope>(() => ({
+  owner: WorkspaceFileOwner.Bot,
+  id: props.bot.id,
+  conversationId: currentThread.value,
+  worktreeId: pendingWorktree.value?.id
+}))
 /** 新轮次确认的 CLI 命令也供工作台其他会话使用。 */
 const sharedCLICommands = useCLICommandsStore()
 /** 群聊仅在唯一成员被选中时展示该成员的命令。 */
@@ -1305,10 +1323,12 @@ async function submitChat(): Promise<void> {
   const imageIds = images.length ? images.map((image) => image.id) : undefined
   const textFiles = attachments.value.filter((file) => !isImageFile(file))
   let text = groupSourceId ? '' : draft.value
-  if (textFiles.length) {
+  if (attachments.value.length) {
     preparingInput.value = true
     sendError.value = ''
     try {
+      await verifyWorkspaceFiles(chatFileScope.value, attachments.value, lifetime.signal)
+      if (lifetime.signal.aborted) return
       const decoder = new TextDecoder('utf-8', { fatal: true })
       const sections = []
       for (const file of textFiles) {
@@ -1325,7 +1345,7 @@ async function submitChat(): Promise<void> {
           '附件「' + file.name.replace(/[\r\n]/g, ' ').slice(0, 180) + '」：\n' + contents
         )
       }
-      text = [text.trim() || '请查看本轮附件。', ...sections].join('\n\n')
+      if (sections.length) text = [text.trim() || '请查看本轮附件。', ...sections].join('\n\n')
       if (text.length > 20_000) throw new Error('正文与附件合计最多 20,000 字符')
     } catch (failure) {
       if (!lifetime.signal.aborted)
@@ -1967,10 +1987,6 @@ watch(
   { flush: 'sync' }
 )
 watch(
-  () => props.visible && settingsOpen.value,
-  (open) => emit('conversationPanel', open)
-)
-watch(
   [currentThread, () => props.visible, () => props.overlayOpen],
   ([session, visible, overlay], [previous]) => {
     if (!visible || overlay || session !== previous) testingOpen.value = false
@@ -2564,6 +2580,8 @@ onScopeDispose(() => {
           conversationId: currentThread
         }"
         :worktree="currentTaskName"
+        :file-scope="chatFileScope"
+        :file-context="currentTask + '/' + (settingsView?.version ?? '')"
         @worktree="openTaskWorktree"
         @existing-worktree="openTaskWorktree(true)"
         @retry-image="imageDrafts.retry"
@@ -2645,11 +2663,9 @@ onScopeDispose(() => {
 }
 @media (min-width: 1280px) {
   :global(
-    body:has([data-worktree-review-open][data-state='open'])
-      .bot-history
-      > :not(.bot-history-toolbar)
+    body:has(.worktree-review-drawer[data-state='open']) .bot-history > :not(.bot-history-toolbar)
   ) {
-    margin-inline-end: 638px;
+    margin-inline-end: var(--worktree-review-width);
   }
 }
 .bot-history-toolbar {

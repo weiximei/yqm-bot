@@ -1,5 +1,5 @@
 import { createServer } from 'node:http'
-import { copyFile, mkdir, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { expect, test } from './workbench.mjs'
@@ -74,7 +74,7 @@ async function submit(workbench, path, body, method = 'POST') {
 test('浏览器全失败后安装修复、显示进度、重新检测并确认已开始业务的复测', async ({
   page,
   workbench
-}) => {
+}, info) => {
   test.setTimeout(60000)
   const site = await recoverySite()
   try {
@@ -151,8 +151,64 @@ test('浏览器全失败后安装修复、显示进度、重新检测并确认�
       timeout: 12000
     })
 
-    await repair.getByRole('button', { name: '安装或修复 Chromium' }).click()
+    const environment = await page.context().newPage()
+    await environment.goto(workbench.url + '/?workspace=settings&section=environment')
+    await expect(environment.getByRole('heading', { name: '环境检测' })).toBeVisible()
+    await expect(environment.getByRole('region', { name: '本机 AI 工具' })).toBeVisible()
+    await expect(environment.getByRole('region', { name: '本机 Git' })).toBeVisible()
+    await expect(environment.getByRole('region', { name: '终端运行依赖' })).toBeVisible()
+    const chromium = environment.getByRole('region', { name: '测试浏览器 Chromium' })
+    await expect(chromium.getByText('Chromium 检测或修复未完成')).toBeVisible()
+    expect(site.requests).toHaveLength(0)
+    const [environmentResponse, reportResponse] = await Promise.all([
+      environment.waitForResponse(
+        (response) =>
+          response.url().endsWith('/browser-environment') && response.request().method() === 'POST'
+      ),
+      page.waitForResponse((response) =>
+        response.url().endsWith(reportPath(first.id) + '/browser-recovery')
+      ),
+      chromium.getByRole('button', { name: '安装或修复 Chromium' }).click(),
+      repair.getByRole('button', { name: '安装或修复 Chromium' }).click()
+    ])
+    expect(environmentResponse.status()).toBe(202)
+    expect(reportResponse.status()).toBe(202)
+    const [environmentRequest, reportRequest] = await Promise.all([
+      environmentResponse.json(),
+      reportResponse.json()
+    ])
+    expect(reportRequest.taskId).toBe(environmentRequest.id)
     await expect(repair.getByText('正在下载并安装 Chromium…')).toBeVisible()
+    await environment.reload()
+    await expect(chromium.getByText('Chromium 已就绪', { exact: false })).toBeVisible()
+    expect(await workbench.get('/api/v1/testing/browser-environment')).toMatchObject({
+      id: environmentRequest.id,
+      phase: 'ready'
+    })
+    expect(
+      await readFile(
+        join(workbench.directory, 'testing', 'browser-cache', 'fixture-installations'),
+        'utf8'
+      )
+    ).toBe('install\n')
+    await expect(environment.locator('html')).toHaveAttribute('data-theme', 'violet')
+    await expect(environment.locator('html')).toHaveAttribute('data-mode', 'dark')
+    await environment.screenshot({ path: info.outputPath('environment-default.png') })
+    const settings = environment.getByRole('main', { name: '设置', exact: true })
+    await settings.getByRole('button', { name: '外观', exact: true }).click()
+    await settings.getByRole('button', { name: '雾霭蓝', exact: true }).click()
+    await settings.getByRole('button', { name: '浅色', exact: true }).click()
+    await settings.getByRole('button', { name: '环境检测', exact: true }).click()
+    await environment.setViewportSize({ width: 390, height: 844 })
+    await environment.reload()
+    await expect(environment.locator('html')).toHaveAttribute('data-theme', 'blue')
+    await expect(environment.locator('html')).toHaveAttribute('data-mode', 'light')
+    await expect(chromium.getByText('Chromium 已就绪', { exact: false })).toBeVisible()
+    expect(
+      await settings.locator('.settings-scroll').evaluate((el) => el.scrollWidth === el.clientWidth)
+    ).toBe(true)
+    await environment.screenshot({ path: info.outputPath('environment-blue-light-narrow.png') })
+    await environment.close()
     await expect(repair.getByText('浏览器检测通过', { exact: false })).toBeVisible({
       timeout: 12000
     })

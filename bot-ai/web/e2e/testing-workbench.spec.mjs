@@ -48,6 +48,7 @@ async function orderFixture() {
     });</script></html>`
   let changed = false
   let deployment = 'qa-1'
+  let orderState = '待付款'
   const server = createServer((request, response) => {
     if (request.url === '/_version') {
       response.writeHead(200, { 'Content-Type': 'application/json' })
@@ -55,13 +56,14 @@ async function orderFixture() {
       return
     }
     response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+    const page = html.replace('>待付款</p>', '>' + orderState + '</p>')
     response.end(
       changed
-        ? html.replace(
+        ? page.replace(
             '<title>',
             '<style>[data-testid="order.scene"]{background:tomato}</style><title>'
           )
-        : html
+        : page
     )
   })
   await new Promise((resolve, reject) => {
@@ -75,6 +77,9 @@ async function orderFixture() {
     },
     deploy: (version) => {
       deployment = version
+    },
+    orderState: (status) => {
+      orderState = status
     },
     close: () => new Promise((resolve) => server.close(resolve))
   }
@@ -391,7 +396,7 @@ steps:
   }
 })
 
-test('AI 测试工作台滚动条贴右且正文为悬浮导航留位', async ({ page, workbench }) => {
+test('AI 测试滚动条贴右，悬浮导航覆盖正文并保持视口位置', async ({ page, workbench }) => {
   await page.setViewportSize({ width: 1440, height: 600 })
   await page.goto(workbench.url + '/?workspace=testing')
   const main = page.getByRole('main', { name: 'AI 测试工作台' })
@@ -402,7 +407,9 @@ test('AI 测试工作台滚动条贴右且正文为悬浮导航留位', async ({
 
   const start = await main.getByRole('button', { name: '发起测试', exact: true }).boundingBox()
   const dock = await navigation.boundingBox()
-  expect(start.x + start.width).toBeLessThan(dock.x)
+  expect(start.x + start.width).toBeGreaterThan(dock.x)
+  expect(dock.x + dock.width).toBe(1432)
+  expect(dock.y + dock.height / 2).toBe(300)
 
   const scrollWidth = await scroller.evaluate((element) => element.clientWidth)
   await page.setViewportSize({ width: 1440, height: 1440 })
@@ -422,12 +429,14 @@ test('AI 测试工作台滚动条贴右且正文为悬浮导航留位', async ({
     expect(await scroller.evaluate((element) => element.scrollWidth)).toBe(
       await scroller.evaluate((element) => element.clientWidth)
     )
+    const navPosition = await navigation.boundingBox()
     await scroller.evaluate((element) => element.scrollTo(0, 0))
     const headerY = (await toolbar.boundingBox()).y
     await page.mouse.move(box.x + box.width / 2, box.y + 32)
     await page.mouse.wheel(0, 240)
     await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
     expect((await toolbar.boundingBox()).y).toBe(headerY)
+    expect(await navigation.boundingBox()).toEqual(navPosition)
   }
 })
 
@@ -708,8 +717,11 @@ test('Bot 与 Agent 关联同一个开发任务并遵守收集开关', async ({ 
     timeout: 12000
   })
   const panelBounds = await panel.boundingBox()
-  const dockBounds = await page.getByRole('navigation', { name: '全局悬浮导航' }).boundingBox()
-  expect(panelBounds.x + panelBounds.width).toBeLessThan(dockBounds.x)
+  const dock = page.getByRole('navigation', { name: '全局悬浮导航' })
+  const dockBounds = await dock.boundingBox()
+  expect(panelBounds.x + panelBounds.width).toBe(1440)
+  expect(panelBounds.x).toBeLessThan(dockBounds.x)
+  await dock.getByRole('button', { name: '设置', exact: true }).click({ trial: true })
   await page.screenshot({
     path: info.outputPath('testing-bot-linked-dark.png'),
     animations: 'disabled'
@@ -2095,10 +2107,11 @@ test('AI 编排标出缺失环节和后序绑定，两次复测使用各自真�
       version: 0,
       makeDefault: true
     })
+    const claudePreferences = { model: 'fixture-pro', effort: 'high' }
     await put(workbench, '/api/v1/settings/ai?provider=claude', {
       mode: 'acp',
       version: 0,
-      preferences: { model: 'fixture-pro', effort: 'high' }
+      preferences: claudePreferences
     })
     const named = await workbench.get('/api/v1/settings/ai/profiles')
     const unavailableConnection = {
@@ -2122,7 +2135,13 @@ test('AI 编排标出缺失环节和后序绑定，两次复测使用各自真�
       defaultId: unavailableConnection.id
     })
     const choices = await workbench.get('/api/v1/settings/ai/runtime?access=restricted')
-    expect(choices[0]).toEqual({ id: '', provider: 'claude', name: '' })
+    expect(choices[0]).toEqual({
+      id: '',
+      provider: 'claude',
+      name: '',
+      preferences: claudePreferences,
+      defaultModel: claudePreferences.model
+    })
     expect(choices.some(({ id }) => id === unavailableConnection.id)).toBe(false)
     const explicit = await page.request.post(workbench.url + '/api/v1/testing/drafts', {
       data: {
@@ -2159,8 +2178,12 @@ test('AI 编排标出缺失环节和后序绑定，两次复测使用各自真�
     await main.getByRole('button', { name: 'AI 编排', exact: true }).click()
     const draftPanel = main.getByRole('region', { name: 'AI 编排', exact: true })
     await draftPanel.getByLabel('测试目标').fill('编排隔离订单')
+    await expect(draftPanel.getByRole('switch', { name: '关联已有用例' })).toBeChecked()
     await page.screenshot({ path: info.outputPath('flow-library-violet-dark.png') })
     await draftPanel.getByRole('button', { name: '生成流程' }).click()
+    await draftPanel.getByText(/数据来源（/).click()
+    await expect(draftPanel.getByText('试跑时读取 orderId', { exact: false })).toBeVisible()
+    expect(created).toEqual([])
     await draftPanel.getByRole('button', { name: '查看草稿' }).click()
     await expect(main.getByRole('heading', { name: '隔离订单流程' })).toBeVisible()
     const modelRequests = (await workbench.acpEvents())
@@ -2168,9 +2191,7 @@ test('AI 编排标出缺失环节和后序绑定，两次复测使用各自真�
       .split('\n')
       .map((line) => JSON.parse(line))
       .filter(({ method }) => method === 'session/prompt')
-    expect(modelRequests).toMatchObject([
-      { provider: 'claude', model: 'fixture-pro', effort: 'high' }
-    ])
+    expect(modelRequests).toMatchObject([{ provider: 'claude', ...claudePreferences }])
     await canvas.getByRole('button', { name: /补充退款提醒/ }).click()
     await expect(panel.getByText('请选择已保存的同项目用例版本')).toBeVisible()
     const snapshot = await workbench.get('/api/v1/testing/snapshot')
@@ -2321,6 +2342,86 @@ test('AI 编排标出缺失环节和后序绑定，两次复测使用各自真�
     expect(created).toEqual(removed)
   } finally {
     await new Promise((resolve) => server.close(resolve))
+  }
+})
+
+test('重复失败归组，复制脱敏摘要并打开通过的关联复测', async ({ page, workbench }, info) => {
+  test.setTimeout(45000)
+  const site = await orderFixture()
+  try {
+    const project = await put(workbench, '/api/v1/testing/projects', {
+      name: '失败聚合项目',
+      environments: [{ name: 'QA', url: site.url, version: 'qa-1' }]
+    })
+    const asset = await put(workbench, '/api/v1/testing/assets', {
+      activate: true,
+      asset: {
+        projectId: project.id,
+        kind: 'case',
+        draft: {
+          name: '订单取消状态',
+          steps: [
+            step('打开订单', 'open', '', '/'),
+            step('核对取消状态', 'text_equals', 'order.status', '已取消'),
+            step('后续检查', 'visible', 'order.scene')
+          ]
+        }
+      }
+    })
+    const waitReport = async (id, status) =>
+      expect
+        .poll(async () => (await workbench.get('/api/v1/testing/runs/' + id)).status, {
+          timeout: 15000
+        })
+        .toBe(status)
+    const start = {
+      projectId: project.id,
+      environmentId: project.environments[0].id,
+      assetId: asset.id,
+      current: true,
+      viewport: 'desktop',
+      parameters: { reference: 'private-order-123' }
+    }
+    const first = await put(workbench, '/api/v1/testing/runs', { start }, 'POST')
+    await waitReport(first.id, 'failed')
+    const second = await put(workbench, '/api/v1/testing/runs', { start }, 'POST')
+    await waitReport(second.id, 'failed')
+    await page.goto(`${workbench.url}/?workspace=testing&project=${project.id}&section=history`)
+    const main = page.getByRole('main', { name: 'AI 测试工作台' })
+    await main.getByRole('button', { name: '重复失败' }).click()
+    await expect(main.getByText('1 组', { exact: true })).toBeVisible()
+    await main.getByText('订单取消状态 · 核对取消状态', { exact: true }).click()
+    await expect(main.getByRole('button', { name: '打开失败报告' })).toHaveCount(2)
+    await expect(main.getByText(/QA · 断言不符 · 2 轮/)).toBeVisible()
+    await main.getByRole('button', { name: '打开失败报告' }).first().click()
+    await expect(page).toHaveURL(new RegExp('detail=' + second.id))
+    await main.getByRole('button', { name: '复制缺陷摘要' }).click()
+    const summary = page.getByRole('dialog', { name: '复制缺陷摘要' })
+    const text = summary.getByRole('textbox', { name: '缺陷摘要' })
+    await expect(text).toHaveValue(/断言不符/)
+    const preview = await text.inputValue()
+    expect(preview).toContain('qa-1')
+    expect(preview).toContain(second.id)
+    expect(preview).toContain(workbench.url + '/?detail=' + second.id)
+    expect(preview).not.toContain('private-order-123')
+    expect(preview).not.toContain('待付款')
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+    await summary.getByRole('button', { name: '复制摘要', exact: true }).click()
+    await expect(summary.getByRole('status')).toHaveText('已复制缺陷摘要。')
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(preview)
+    await page.screenshot({ path: info.outputPath('defect-summary.png') })
+    await summary.getByRole('button', { name: '关闭', exact: true }).click()
+    site.orderState('已取消')
+    const retry = await put(workbench, '/api/v1/testing/runs/' + second.id + '/retry', {}, 'POST')
+    await waitReport(retry.id, 'passed')
+    await page.goto(`${workbench.url}/?workspace=testing&project=${project.id}&section=history`)
+    await main.getByRole('button', { name: '重复失败' }).click()
+    await main.getByText('订单取消状态 · 核对取消状态', { exact: true }).click()
+    await expect(main.getByRole('button', { name: '打开复测报告' })).toBeVisible()
+    await main.getByRole('button', { name: '打开复测报告' }).click()
+    await expect(page).toHaveURL(new RegExp('detail=' + retry.id))
+  } finally {
+    await site.close()
   }
 })
 

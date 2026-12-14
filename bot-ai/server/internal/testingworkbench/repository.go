@@ -36,6 +36,12 @@ const (
 	materialDoc documentKind = "material"
 	// coverageDoc 保存后台生成的不可变输入和建议快照。
 	coverageDoc documentKind = "coverage"
+	// requirementChatDoc 保存项目内的需求分析会话。
+	requirementChatDoc documentKind = "requirement-chat"
+	// requirementChatSourceDoc 保存独立需求会话的原件。
+	requirementChatSourceDoc documentKind = "requirement-chat-source"
+	// requirementChatTaskDoc 供未关联开发任务的会话复用规则核对队列。
+	requirementChatTaskDoc documentKind = "requirement-chat-task"
 )
 
 // workspaceProjectsRestoreID 记录旧注册表已接续。后续启动保留用户主动解除的关联。
@@ -122,6 +128,36 @@ func (r *Repository) flowCandidates(ctx context.Context, projectID string) ([]As
 		assets = append(assets, item)
 	}
 	return assets, rows.Err()
+}
+
+// recentFailureRuns 先按项目及终态限定再取最近 200 轮，供故障归组和关联复测。
+func (r *Repository) recentFailureRuns(ctx context.Context, projectID string) ([]Run, error) {
+	query := `SELECT body FROM testing_documents WHERE kind=? AND del_flag='0'
+		AND json_extract(body,'$.status') IN (?,?,?)`
+	args := []any{runDoc, Failed, Blocked, Passed}
+	if projectID != "" {
+		query += " AND json_extract(body,'$.start.projectId')=?"
+		args = append(args, projectID)
+	}
+	query += " ORDER BY json_extract(body,'$.created') DESC, id DESC LIMIT 200"
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var runs []Run
+	for rows.Next() {
+		var body []byte
+		var run Run
+		if err := rows.Scan(&body); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(body, &run); err != nil {
+			return nil, err
+		}
+		runs = append(runs, run)
+	}
+	return runs, rows.Err()
 }
 
 // saveFlowDraft 同时登记可复用用例和引用它们的编排，避免部分写入后留下孤立资产。
@@ -244,7 +280,7 @@ func saveDocument(ctx context.Context, db writer, kind documentKind, id string, 
 }
 
 // saveCoverage 在同一事务登记建议稿及其任务来源，避免任务指向没有保存的资产。
-func (r *Repository) saveCoverage(ctx context.Context, task DevelopmentTask, draft Asset, detail CoverageDetail) error {
+func (r *Repository) saveCoverage(ctx context.Context, kind documentKind, task DevelopmentTask, draft Asset, detail CoverageDetail) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -258,7 +294,7 @@ func (r *Repository) saveCoverage(ctx context.Context, task DevelopmentTask, dra
 	if err = saveDocument(ctx, tx, coverageDoc, detail.ID, detail); err != nil {
 		return err
 	}
-	if err = saveDocument(ctx, tx, taskDoc, task.ID, task); err != nil {
+	if err = saveDocument(ctx, tx, kind, task.ID, task); err != nil {
 		return err
 	}
 	return tx.Commit()

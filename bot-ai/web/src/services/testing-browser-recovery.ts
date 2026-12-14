@@ -48,6 +48,7 @@ export enum TestBrowserRecoveryPhase {
 /** 当前报告最近一次维护尝试，终态随原报告持久化。 */
 export interface TestBrowserRecovery {
   /** 发起及复测的唯一尝试身份。 */ id: string
+  /** 与环境检测共用的 Chromium 安装身份，纯检测和旧报告省略。 */ taskId?: string
   /** 用户选定的维护操作。 */ action: TestBrowserRecoveryAction
   /** 实际阶段。 */ phase: TestBrowserRecoveryPhase
   /** 检测请求的浏览器策略，缺省兼容部署配置。 */ selection?: TestBrowserSelection

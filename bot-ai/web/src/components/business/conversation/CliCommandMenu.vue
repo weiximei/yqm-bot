@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** Bot 和 Agent 共用的 CLI 补全。`/` 使用正式会话目录，首次使用品牌预读的目录。
+/** 共用的工作台、CLI 命令和 Skill 补全。`/` 使用正式会话目录，首次使用品牌预读的目录。
  * `$` 显示 CLI 公布的 Skill 及当前范围内带来源的资源，选择只更新草稿，收起时取消查询。
  * 放在 InputGroup 内，弹窗沿该输入框的外边框对齐，命令和 Skill 列表共用工作台的细滚动条。
  * @example
@@ -24,10 +24,14 @@ import {
   type CliSkillScope
 } from '@/services/cli-skills'
 import { useCLICommandCatalog } from './useCLICommandCatalog'
+import ConversationActionLabel from './ConversationActionLabel.vue'
+import ConversationFileIcon from './ConversationFileIcon.vue'
+import { ConversationActionId, type ConversationAction } from './conversation-actions'
 
 /** 由工作台提供当前连接与正式会话的目录。 */
 const props = withDefaults(
   defineProps<{
+    /** 当前工作台的可见操作，只有已注册命令的操作参与斜杠补全。 */ actions?: readonly ConversationAction[]
     /** 用于首次补全的连接，群聊未选择单个成员时为空。 */ connection?: NativeCommandConnection
     /** 正式会话的完整命令目录，空数组清空建议，缺省时显示品牌目录。 */ commands?: readonly NativeCommand[]
     /** 用于定位 Skill 工作目录的已登记身份，缺省读取全局目录。 */ skillScope?: CliSkillScope
@@ -65,6 +69,7 @@ enum CliTrigger {
 /** 两类目录转换成同一交互选项。 */
 interface Suggestion extends NativeCommand {
   /** 选中时填入的原生表达式。 */ insert: string
+  /** 工作台操作有独立行为，原生命令和 Skill 省略。 */ action?: ConversationAction
   /** 与调用标识不同的可见名称。 */ displayName?: string
   /** 资源配置位置，普通命令省略。 */ origin?: ChatResourceOrigin
   /** MCP 条目标识，Skill 和普通命令省略。 */ isMCP?: boolean
@@ -97,7 +102,9 @@ const composing = ref(false)
 const open = computed(
   () =>
     props.active &&
-    !!props.connection &&
+    (token.value?.trigger === CliTrigger.Command
+      ? !!props.connection || !!props.actions?.length
+      : !!props.connection) &&
     !props.disabled &&
     !composing.value &&
     token.value?.body === draft.value
@@ -162,7 +169,7 @@ const scopeKey = computed(() =>
   ])
 )
 /** 按用户已输入的命令前缀筛选，保留 CLI 返回的顺序。 */
-const options = computed<Suggestion[]>(() => {
+const nativeOptions = computed<Suggestion[]>(() => {
   const prefix = token.value?.prefix.toLowerCase() ?? ''
   const available = isSkill.value
     ? availableSkills.value
@@ -176,6 +183,47 @@ const options = computed<Suggestion[]>(() => {
       entry.insert.slice(1).toLowerCase().startsWith(prefix)
   )
 })
+/** 工作台操作按当前工具栏次序排列，与同名的原生选项分别保留。 */
+const workbenchOptions = computed<Suggestion[]>(() => {
+  if (isSkill.value) return []
+  const prefix = token.value?.prefix.toLowerCase() ?? ''
+  return (props.actions ?? []).flatMap((action) => {
+    if (
+      !action.commandMenu ||
+      action.disabled ||
+      (!action.label.toLowerCase().startsWith(prefix) &&
+        !action.shortcut?.slice(1).toLowerCase().startsWith(prefix))
+    )
+      return []
+    return [{ name: action.label, insert: action.shortcut ?? '', action }]
+  })
+})
+/** 键盘遍历与渲染一致，先工作台，后原生命令。 */
+const options = computed(() => [...workbenchOptions.value, ...nativeOptions.value])
+/** 两类命令在同一滚动区分组；无连接时只提供工作台选项。 */
+const sections = computed(() => [
+  ...(workbenchOptions.value.length
+    ? [{ label: '工作台命令', options: workbenchOptions.value, offset: 0 }]
+    : []),
+  ...(nativeOptions.value.length
+    ? [
+        {
+          label: isSkill.value ? '' : 'CLI 原生命令 · 当前连接',
+          options: nativeOptions.value,
+          offset: workbenchOptions.value.length
+        }
+      ]
+    : [])
+])
+
+/** 区分工作台操作和同名的原生命令。
+ * @param command 选项可空。
+ * @returns 该选项在本菜单中的稳定身份。
+ */
+function optionKey(command?: Suggestion): string | undefined {
+  return command?.action ? 'workbench:' + command.action.id : command?.insert
+}
+
 /** 文本输入通过此值声明当前高亮选项。 */
 const activeOption = computed(() =>
   open.value && options.value[highlighted.value] ? listId + '-' + highlighted.value : undefined
@@ -263,6 +311,16 @@ async function inspectSkills(): Promise<void> {
 async function choose(entry: Suggestion): Promise<void> {
   const current = token.value
   if (!open.value || !current) return
+  if (entry.action) {
+    dismiss()
+    if (entry.action.id === ConversationActionId.Attachment) {
+      await entry.action.select({ body: current.body, start: 0, end: current.end })
+    } else {
+      draft.value = draft.value.slice(current.end).trimStart()
+      await entry.action.select()
+    }
+    return
+  }
   const tail = draft.value.slice(current.end)
   const appendSpace = !tail && (entry.hint || current.trigger === CliTrigger.Skill)
   const prefix = entry.insert + (appendSpace ? ' ' : '')
@@ -315,11 +373,11 @@ watch(
     // 同一次筛选收到新快照时保留当前指向的命令，避免 Enter 选到另一行。
     const name =
       prefix === previousPrefix && trigger === previousTrigger
-        ? previous[highlighted.value]?.insert
+        ? optionKey(previous[highlighted.value])
         : undefined
     highlighted.value = Math.max(
       0,
-      entries.findIndex((entry) => entry.insert === name)
+      entries.findIndex((entry) => optionKey(entry) === name)
     )
   }
 )
@@ -343,47 +401,84 @@ onScopeDispose(cancelInspection)
     <slot :controls="open ? listId : undefined" :active-option="activeOption" />
     <div
       v-if="open"
-      class="absolute -inset-x-px bottom-full z-50 mb-2 rounded-md border bg-popover p-1 text-popover-foreground shadow-md"
+      :data-conversation-command-menu="isSkill ? undefined : ''"
+      class="absolute -inset-x-px bottom-full z-50 mb-2 rounded-[10px] border-border border bg-surface p-1.5 text-popover-foreground shadow-md"
     >
       <div
         :id="listId"
         role="listbox"
         :aria-label="isSkill ? 'CLI Skill' : 'CLI 命令'"
-        class="scrollbar-visible scrollbar-slim max-h-[min(16rem,45vh)] scrollbar-gutter-stable overflow-y-auto overscroll-contain"
+        class="scrollbar-visible scrollbar-slim max-h-[min(18rem,45dvh)] scrollbar-gutter-stable overflow-y-auto overscroll-contain"
       >
-        <button
-          v-for="(command, index) in options"
-          :id="listId + '-' + index"
-          :key="command.insert"
-          type="button"
-          role="option"
-          tabindex="-1"
-          :aria-selected="index === highlighted"
-          class="grid w-full gap-0.5 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent hover:text-accent-foreground aria-selected:bg-accent aria-selected:text-accent-foreground"
-          @mousedown.prevent
-          @click.stop="choose(command)"
+        <div
+          v-for="section in sections"
+          :key="section.label"
+          role="group"
+          :aria-label="section.label || undefined"
+          :class="section.offset ? 'mt-0.5 border-t border-border' : undefined"
         >
-          <span class="flex flex-wrap items-baseline gap-x-2">
-            <span class="font-mono">{{
-              command.isMCP
-                ? command.name
-                : isSkill
-                  ? '$' + (command.displayName || command.name)
-                  : command.insert
-            }}</span>
-            <span v-if="command.origin" class="text-xs text-muted-foreground">
-              {{ command.isMCP ? 'MCP · ' : '' }}{{ originLabels[command.origin] }}
-            </span>
-            <span v-if="command.hint" class="text-xs text-muted-foreground">{{
-              command.hint
-            }}</span>
-          </span>
-          <span v-if="command.description" class="text-xs text-muted-foreground">{{
-            command.description
-          }}</span>
-        </button>
+          <p
+            v-if="section.label"
+            class="px-[7px] text-[11px] leading-[22px] text-muted-foreground"
+            aria-hidden="true"
+          >
+            {{ section.label }}
+          </p>
+          <button
+            v-for="(command, index) in section.options"
+            :id="listId + '-' + (section.offset + index)"
+            :key="optionKey(command)"
+            type="button"
+            role="option"
+            tabindex="-1"
+            :aria-selected="section.offset + index === highlighted"
+            class="my-0.5 flex min-h-8 w-full min-w-0 items-center gap-2 rounded-md px-[7px] text-left text-[13px] hover:bg-hover aria-selected:bg-hover"
+            :class="{ 'min-h-[30px]': !command.action && !isSkill }"
+            @pointermove="highlighted = section.offset + index"
+            @mousedown.prevent
+            @click.stop="choose(command)"
+          >
+            <ConversationActionLabel v-if="command.action" :action="command.action" show-shortcut />
+            <template v-else>
+              <ConversationFileIcon
+                v-if="!isSkill"
+                name="action-terminal"
+                class="text-muted-foreground"
+              />
+              <span
+                :class="isSkill ? 'min-w-0 py-1' : 'flex min-w-0 flex-wrap items-baseline gap-x-2'"
+              >
+                <span class="flex flex-wrap items-baseline gap-x-2">
+                  <span class="font-mono">{{
+                    command.isMCP
+                      ? command.name
+                      : isSkill
+                        ? '$' + (command.displayName || command.name)
+                        : command.insert
+                  }}</span>
+                  <span v-if="command.origin" class="text-xs text-muted-foreground">
+                    {{ command.isMCP ? 'MCP · ' : '' }}{{ originLabels[command.origin] }}
+                  </span>
+                  <span v-if="command.hint" class="text-xs text-muted-foreground">{{
+                    command.hint
+                  }}</span>
+                </span>
+                <span v-if="command.description" class="text-xs text-muted-foreground">{{
+                  command.description
+                }}</span>
+              </span>
+            </template>
+          </button>
+        </div>
       </div>
-      <p v-if="!options.length" class="px-2 py-2 text-xs text-muted-foreground" role="status">
+      <p
+        v-if="
+          !options.length ||
+          (!isSkill && connection && (loading || failure || !availableCommands.length))
+        "
+        class="px-2 py-2 text-xs text-muted-foreground"
+        role="status"
+      >
         <template v-if="loading">{{
           isSkill ? '正在读取 CLI Skill…' : '正在读取 CLI 命令…'
         }}</template>
@@ -397,8 +492,10 @@ onScopeDispose(cancelInspection)
                 : '当前目录没有发现 CLI Skill'
           }}
         </template>
-        <template v-else-if="availableCommands.length">没有匹配的 CLI 命令</template>
-        <template v-else>当前连接暂未公布 CLI 命令</template>
+        <template v-else-if="connection && !availableCommands.length"
+          >当前连接暂未公布 CLI 命令</template
+        >
+        <template v-else>没有匹配的命令</template>
       </p>
       <p
         v-else-if="isSkill && skillCatalog?.source === CliSkillSource.Local"

@@ -31,6 +31,8 @@ import RunState from './RunState.vue'
 import RunBrowser from './RunBrowser.vue'
 import RunBrowserRecovery from './RunBrowserRecovery.vue'
 import TestingActionIcon from '../actions/TestingActionIcon.vue'
+import TestingDataSources from '../sources/TestingDataSources.vue'
+import RunDefectSummary from './RunDefectSummary.vue'
 import { TestLocator } from '@/services/testing-types'
 import { TestLocatorIssue } from '@/services/testing-recording'
 import { issueLabel, locatorLabel, matchLabel } from '../recording/locatorPresentation'
@@ -67,6 +69,10 @@ const emit = defineEmits<{
 const selection = ref<TestResult>()
 /** 查看大图浮层。 */
 const artwork = ref(false)
+/** 控制当前报告的可分享摘要预览。 */
+const defectOpen = ref(false)
+/** 用户明确选中的根失败坐标，未选择时由服务判断。 */
+const defectStep = ref<TestResult>()
 /** 已产生的导出对象 URL。 */
 const urls = new Set<string>()
 /** 优先突出首个失败步骤。 */
@@ -557,10 +563,29 @@ async function download(): Promise<void> {
                 >
               </div>
             </div>
+            <TestingDataSources :sources="batch.dataSources ?? []" />
           </section>
         </article>
         <article class="testing-panel">
-          <div class="testing-panel-heading"><h3>失败步骤与现场</h3></div>
+          <div class="testing-panel-heading">
+            <h3>失败步骤与现场</h3>
+            <Button
+              v-if="run.status === TestOutcome.Failed || run.status === TestOutcome.Blocked"
+              variant="outline"
+              size="sm"
+              @click="
+                defectStep = selection?.status === TestOutcome.Failed ? selection : undefined;
+                defectOpen = true
+              "
+              >复制缺陷摘要</Button
+            >
+          </div>
+          <RunDefectSummary
+            v-if="visible"
+            v-model:open="defectOpen"
+            :run-id="run.id"
+            :step="defectStep"
+          />
           <dl v-if="evidence && evidenceStep" class="testing-meta">
             <template v-if="external && evidenceStep.target">
               <dt>定位方式</dt>

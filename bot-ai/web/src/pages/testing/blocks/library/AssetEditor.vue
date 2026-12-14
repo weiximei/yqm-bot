@@ -23,6 +23,7 @@ import {
   testDate
 } from '../../presentation'
 import AssetDetails from './AssetDetails.vue'
+import TestingDataSources from '../sources/TestingDataSources.vue'
 import FlowWorkspace from './FlowWorkspace.vue'
 import MemberEditor from './MemberEditor.vue'
 import StepEditor from './StepEditor.vue'
@@ -51,6 +52,7 @@ const emit = defineEmits<{
   /** 返回资产列表。 */ back: []
   /** 补齐已保存用例的步骤或编排的待匹配环节。 */ completeDraft: [asset: TestAsset]
   /** 进入当前项目的环境配置。 */ configureEnvironment: []
+  /** 打开已确认的来源用例。 */ source: [id: string]
   /** 已提交登记的脚本资产。 */ registered: [asset: TestAsset]
   /** 控制是否保存为当前定义及可选的 YAML 修订。 */ save: [
     asset: TestAsset,
@@ -466,6 +468,11 @@ function removeMember(at: number): void {
         </p>
       </div>
     </article>
+    <TestingDataSources
+      :sources="asset.draft.dataSources ?? []"
+      navigable
+      @open="emit('source', $event)"
+    />
     <FlowWorkspace
       v-if="isFlow"
       :flow="draft"

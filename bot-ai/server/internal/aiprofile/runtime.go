@@ -35,6 +35,10 @@ type Choice struct {
 	Selection
 	// Name 是命名连接的标题；内置连接由客户端按品牌展示。
 	Name string `json:"name"`
+	// Preferences 是该连接已保存的模型和档位，空值沿用工具配置。
+	Preferences ai.Preferences `json:"preferences"`
+	// DefaultModel 是连接实际使用的模型名称，空时由浏览器显示工具默认。
+	DefaultModel string `json:"defaultModel"`
 }
 
 // Resolved 冻结一次受理使用的连接、模型和设置修订。
@@ -203,8 +207,10 @@ func (r *Runtime) resolve(ctx context.Context, db storage.RowQuerier, state conn
 			if err != nil {
 				return Resolved{}, err
 			}
+			choice := Choice{Selection: Selection{ID: item.ID, Provider: item.Provider}, Name: item.Name,
+				Preferences: item.Preferences, DefaultModel: model.Name()}
 			model, err = adapter.ExecutionModel(model, access)
-			return Resolved{Choice: Choice{Selection: Selection{ID: item.ID, Provider: item.Provider}, Name: item.Name}, Model: model, Revision: state.revision}, err
+			return Resolved{Choice: choice, Model: model, Revision: state.revision}, err
 		}
 		return Resolved{}, ai.ErrUnavailable
 	}
@@ -216,15 +222,18 @@ func (r *Runtime) resolve(ctx context.Context, db storage.RowQuerier, state conn
 		return Resolved{}, ai.ErrUnavailable
 	}
 	var version int64
+	var preferences ai.Preferences
 	if configurable, ok := model.(ai.ConfigurableModel); ok {
-		preferences, revision, err := r.BuiltinPreferences(ctx, db, selected.Provider, model.Mode())
+		var err error
+		preferences, version, err = r.BuiltinPreferences(ctx, db, selected.Provider, model.Mode())
 		if err != nil {
 			return Resolved{}, err
 		}
-		model, version = configurable.WithPreferences(preferences), revision
+		model = configurable.WithPreferences(preferences)
 	}
+	choice := Choice{Selection: selected, Preferences: preferences, DefaultModel: model.Name()}
 	model, err := adapter.ExecutionModel(model, access)
-	return Resolved{Choice: Choice{Selection: selected}, Model: model, Revision: version}, err
+	return Resolved{Choice: choice, Model: model, Revision: version}, err
 }
 
 // ParseSelection 将工作台任务的连接键转为显式品牌、命名身份或空默认。

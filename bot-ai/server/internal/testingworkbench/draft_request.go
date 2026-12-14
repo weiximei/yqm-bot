@@ -132,6 +132,9 @@ func (r DraftRequest) prepare(goalRequired bool) (DraftRequest, error) {
 	if r.Source != nil {
 		r.Source = new(*r.Source)
 	}
+	if r.UseExisting != nil {
+		r.UseExisting = new(*r.UseExisting)
+	}
 	return r, nil
 }
 

@@ -234,6 +234,7 @@ func (s *Service) stageAssetSource(directory string, previous Asset, asset *Asse
 	if err != nil {
 		return nil, err
 	}
+	merged.Draft.DataSources = retainDraftData(asset.Draft, merged.Draft)
 	asset.YAMLSource, asset.Draft = merged.Text, merged.Draft
 	if exists && merged.Text == source.Text {
 		return func() {}, nil

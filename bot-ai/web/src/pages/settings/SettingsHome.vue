@@ -24,6 +24,7 @@ import SkillSettingsPanel from '@/pages/settings/blocks/skills/SkillSettingsPane
 import ServerSettingsPanel from '@/pages/settings/blocks/server/ServerSettingsPanel.vue'
 import DesktopAboutPanel from '@/pages/settings/blocks/about/DesktopAboutPanel.vue'
 import DesktopUpdatesPanel from '@/pages/settings/blocks/updates/DesktopUpdatesPanel.vue'
+import EnvironmentPanel from '@/pages/settings/blocks/environment/EnvironmentPanel.vue'
 import {
   AIInspectionState,
   AIReleasePhase,
@@ -75,6 +76,12 @@ const collapsed = computed({
 })
 /** 仅显示 AI 分类时检查本机连接。 */
 const aiVisible = computed(() => props.active && tab.value === SettingsTab.Ai)
+/** 环境检测打开后也读取同一笔 AI 安装任务。 */
+const environmentVisible = computed(() => props.active && tab.value === SettingsTab.Environment)
+/** 两个分类共用一次版本确认和后台进度追踪。 */
+const installVisible = computed(() => aiVisible.value || environmentVisible.value)
+/** 环境检测内是否打开了共用的 AI 安装详情。 */
+const environmentRelease = ref(false)
 /** 本机服务首次进入后保留终端草稿及已确认的重启结果。 */
 const serverMounted = ref(false)
 /** Agent 目录持有搜索与新增表单的访问入口。 */
@@ -180,7 +187,7 @@ const {
   confirm,
   leave,
   installing
-} = useAIReleases(aiVisible, diagnostics, refreshAIDirectory)
+} = useAIReleases(installVisible, diagnostics, refreshAIDirectory, environmentVisible)
 /** 正在安装且总览已有对应连接行时，直接使用行内进度入口。 */
 const operationOnRow = computed(() => {
   const task = releaseTask.value
@@ -199,7 +206,8 @@ const aiDirectory = computed(
 )
 /** 安装与更新页显示已选任务，其他页空缺。 */
 const aiRelease = computed(() =>
-  tab.value === SettingsTab.Ai && aiView.value === AISettingsView.Release
+  (tab.value === SettingsTab.Ai && aiView.value === AISettingsView.Release) ||
+  (tab.value === SettingsTab.Environment && environmentRelease.value)
     ? releaseTask.value
     : undefined
 )
@@ -282,6 +290,7 @@ const primaryText = computed(() => {
         return aiRelease.value.update ? '更新' : '安装并添加'
       case AIReleasePhase.Running:
       case AIReleasePhase.Waiting:
+        if (environmentRelease.value) return '返回环境检测'
         return aiRelease.value.agentId ? '返回目录' : '返回总览'
       case AIReleasePhase.Failed:
         return '重新检查版本'
@@ -479,8 +488,34 @@ async function reviewDirectoryAgent(agent: AgentDirectoryEntry, update: boolean)
  */
 async function backFromRelease(): Promise<void> {
   const agent = aiRelease.value?.agentId
+  if (environmentRelease.value) {
+    if (!aiRelease.value?.operationId && !installing.value) leave()
+    environmentRelease.value = false
+    await focusTitle()
+    return
+  }
   leave()
   await navigateAI(agent ? AISettingsView.Directory : AISettingsView.Overview)
+}
+
+/** 在环境检测内打开当前安装的同一份详情。
+ * @returns 安装详情已经显示，标题获得焦点。
+ */
+async function showEnvironmentRelease(): Promise<void> {
+  environmentRelease.value = true
+  await focusTitle()
+}
+
+/** 从环境检测选择工具后读出实际版本，沿用同一份明确的安装确认。
+ * @param provider 被选定的工具。
+ * @param update 本机已有版本时使用更新流程。
+ * @returns 发行版确认信息已取得或查询失败已显示。
+ */
+async function reviewEnvironmentRelease(provider: AiProvider, update: boolean): Promise<void> {
+  if (installing.value) return
+  const query = review(provider, update)
+  await showEnvironmentRelease()
+  await query
 }
 
 /** 关闭完成的安装详情并直接展示已保存的命名连接。
@@ -488,6 +523,10 @@ async function backFromRelease(): Promise<void> {
  * @returns 连接管理页已打开。
  */
 async function manageInstalledProfile(id: string): Promise<void> {
+  if (environmentRelease.value) {
+    environmentRelease.value = false
+    tab.value = SettingsTab.Ai
+  }
   if (!profileEditor.profiles.value.some((item) => item.id === id)) await profileEditor.load()
   leave()
   await manageNamedFromDirectory(id)
@@ -572,6 +611,16 @@ watch(aiVisible, (visible) => {
   }
 })
 
+watch(environmentVisible, (visible) => {
+  if (visible || !environmentRelease.value) return
+  environmentRelease.value = false
+  if (
+    releaseTask.value?.phase === AIReleasePhase.Loading ||
+    releaseTask.value?.phase === AIReleasePhase.Confirm
+  )
+    leave()
+})
+
 watch(
   [() => props.active, tab],
   async ([visible, active], [wasVisible, previous]) => {
@@ -607,10 +656,17 @@ watch(
               size="sm"
               variant="ghost"
               class="settings-back"
-              :aria-label="aiRelease ? '回到 AI 设置总览' : '返回 AI 设置'"
-              @click="returnToAI"
+              :aria-label="
+                environmentRelease
+                  ? '返回环境检测'
+                  : aiRelease
+                    ? '回到 AI 设置总览'
+                    : '返回 AI 设置'
+              "
+              @click="environmentRelease ? backFromRelease() : returnToAI()"
             >
-              <ArrowLeft :size="16" :stroke-width="1.5" aria-hidden="true" /> AI 设置
+              <ArrowLeft :size="16" :stroke-width="1.5" aria-hidden="true" />
+              {{ environmentRelease ? '环境检测' : 'AI 设置' }}
             </Button>
             <h1 ref="title" tabindex="-1">{{ heading }}</h1>
             <p class="settings-subtitle">{{ subtitle }}</p>
@@ -749,6 +805,21 @@ watch(
             />
             <GitStatusPanel :workspace-id="registeredSpace?.id" />
           </template>
+          <template v-else-if="environmentVisible">
+            <AiReleasePanel
+              v-if="aiRelease"
+              :task="aiRelease"
+              @back="backFromRelease"
+              @profile="manageInstalledProfile"
+            />
+            <EnvironmentPanel
+              v-else
+              :task="releaseTask"
+              :installing="installing"
+              @review="reviewEnvironmentRelease"
+              @details="showEnvironmentRelease"
+            />
+          </template>
           <AppearanceSettingsPanel v-else-if="tab === SettingsTab.Appearance" />
           <TestingSettingsPanel v-else-if="active && tab === SettingsTab.Testing" />
           <NavigationSettingsPanel v-else-if="tab === SettingsTab.Navigation" />
@@ -854,7 +925,6 @@ watch(
   --settings-column-width: 930px;
   --settings-gutter: 20px;
   --settings-start: var(--settings-gutter);
-  --settings-end: calc(var(--settings-gutter) + 80px);
   background: var(--background);
   font-family: 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   font-size: 12px;
@@ -869,7 +939,7 @@ watch(
 }
 .web-settings .settings-header,
 .web-settings .settings-scroll {
-  padding-inline: var(--settings-start) var(--settings-end);
+  padding-inline: var(--settings-gutter);
 }
 .web-settings .settings-column {
   width: 100%;
@@ -963,13 +1033,12 @@ watch(
 .web-settings [data-slot='select-trigger'] {
   background: var(--background);
 }
-[data-dock='left'] .web-settings,
-[data-dock='compact'] .web-settings {
-  --settings-end: var(--settings-gutter);
-}
 [data-settings-window-layout] .web-settings .settings-header {
   --app-region: drag;
-  padding-inline-end: max(var(--settings-end), calc(var(--mygo-titlebar-inset-right, 0px) + 12px));
+  padding-inline-end: max(
+    var(--settings-gutter),
+    calc(var(--mygo-titlebar-inset-right, 0px) + 12px)
+  );
 }
 [data-inset-traffic-lights] .web-settings {
   --settings-mac-rail-width: 56px;
@@ -988,28 +1057,24 @@ watch(
     )
   );
 }
-[data-dock='compact'] .web-settings .settings-header-content {
+[data-settings-window-layout][data-compact-navigation] .web-settings .settings-header-content {
   padding-top: max(42px, var(--mygo-titlebar-height, 0px));
   padding-bottom: 12px;
 }
 @media (max-width: 920px) {
   .web-settings {
     --settings-gutter: 12px;
-    --settings-end: calc(var(--settings-gutter) + 48px);
   }
   .web-settings .settings-header-content {
     flex-wrap: wrap;
   }
 }
 @media (max-width: 640px) {
-  .web-settings {
-    --settings-end: var(--settings-gutter);
-  }
   .web-settings .settings-header-content {
     padding-top: 46px;
   }
   [data-settings-window-layout] .web-settings .settings-header {
-    padding-inline-end: var(--settings-end);
+    padding-inline-end: var(--settings-gutter);
   }
   [data-settings-window-layout] .web-settings .settings-detail .settings-header-content {
     padding-top: calc(46px + var(--mygo-titlebar-height, 0px));

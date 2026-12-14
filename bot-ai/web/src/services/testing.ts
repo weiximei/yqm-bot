@@ -21,6 +21,9 @@ import {
   TestDraftJobStatus,
   TestDraftStage,
   type TestDraftJob,
+  TestDraftDataKind,
+  TestFailureCategory,
+  type TestFailureGroup,
   type TestCaseDraftAnswer,
   TestCoverage,
   TestCoverageAttemptState,
@@ -86,7 +89,7 @@ type Check = (value: unknown) => boolean
  * @param value 未信任字段。
  * @returns 字符串判定。
  */
-const string: Check = (value) => typeof value === 'string'
+export const string: Check = (value) => typeof value === 'string'
 /** 校验 JSON 布尔。
  * @param value 未信任字段。
  * @returns 布尔判定。
@@ -96,14 +99,14 @@ const bool: Check = (value) => typeof value === 'boolean'
  * @param value 未信任字段。
  * @returns 非负安全整数判定。
  */
-const integer: Check = (value) =>
+export const integer: Check = (value) =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 
 /** 构造字段校验器。
  * @param shape 字段名到校验函数。
  * @returns 对象字段检查函数。
  */
-const record =
+export const record =
   (shape: Record<string, Check>): Check =>
   (value) => {
     const input = object(value)
@@ -114,7 +117,7 @@ const record =
  * @param check 元素校验。
  * @returns 列表校验。
  */
-const array =
+export const array =
   (check: Check): Check =>
   (value) =>
     Array.isArray(value) && value.every(check)
@@ -123,7 +126,7 @@ const array =
  * @param choices 枚举定义。
  * @returns 字符串成员校验，不匹配即失败。
  */
-const choice = (choices: Record<string, string>): Check => {
+export const choice = (choices: Record<string, string>): Check => {
   const allowed = new Set(Object.values(choices))
   return (value) => typeof value === 'string' && allowed.has(value)
 }
@@ -210,6 +213,21 @@ const stepDelay: Check = (value) =>
   value === TestStepDelay.Normal ||
   value === TestStepDelay.OneSecond ||
   value === TestStepDelay.TwoSeconds
+/** 可选的已核验草稿数据来源。 */
+const draftDataSources = array(
+  record({
+    kind: choice(TestDraftDataKind),
+    step: (value) => value === undefined || integer(value),
+    member: (value) => value === undefined || integer(value),
+    assetId: (value) => value === undefined || string(value),
+    revision: (value) => value === undefined || integer(value),
+    version: (value) => value === undefined || integer(value),
+    name: (value) => value === undefined || string(value),
+    output: (value) => value === undefined || string(value),
+    environmentId: (value) => value === undefined || string(value)
+  })
+)
+
 /** 完整测试内容。 */
 const definition = record({
   name: string,
@@ -228,7 +246,8 @@ const definition = record({
       })
     )
   ),
-  script: (value) => value === undefined || script(value)
+  script: (value) => value === undefined || script(value),
+  dataSources: (value) => value === undefined || draftDataSources(value)
 })
 /** 原文读取结果校验，语法错误由编辑器交给预览接口处理。 */
 const assetYAMLSource = record({
@@ -247,6 +266,7 @@ const asset = record({
   revision: integer,
   kind: choice(AssetKind),
   draft: definition,
+  reused: (value) => value === undefined || bool(value),
   draftGaps: (value) =>
     value === undefined ||
     array(record({ step: integer, field: choice(TestCaseDraftField) }))(value),
@@ -369,7 +389,8 @@ const requirement = record({
   materialLine: (value) => value === undefined || integer(value),
   conflictMaterialId: (value) => value === undefined || string(value),
   conflictMaterialName: (value) => value === undefined || string(value),
-  userConfirmed: (value) => value === undefined || bool(value)
+  userConfirmed: (value) => value === undefined || bool(value),
+  chatPointId: (value) => value === undefined || string(value)
 })
 
 /** 预览和报告共用的规则归属与候补原因。 */
@@ -442,6 +463,7 @@ const browserFailure = record({
 /** 维护操作的持久进度，带实际空白页验证结果。 */
 const browserRecovery = record({
   id: string,
+  taskId: (value) => value === undefined || string(value),
   action: choice(TestBrowserRecoveryAction),
   phase: choice(TestBrowserRecoveryPhase),
   selection: (value) => value === undefined || choice(TestBrowserSelection)(value),
@@ -500,6 +522,7 @@ const run = record({
       reset: bool,
       bindings: optional(dictionary),
       steps: array(step),
+      dataSources: (value) => value === undefined || draftDataSources(value),
       version: (value) => value === undefined || integer(value),
       revision: (value) => value === undefined || integer(value),
       currentRevision: (value) => value === undefined || integer(value)
@@ -616,11 +639,54 @@ async function call<T>(
   return value as T
 }
 
+/** 聚合和恢复证据只返回报告索引及结构化分类。 */
+const failureOccurrence = record({ runId: string, at: string, version: string })
+/** 本机失败聚合返回的单组结果。 */
+const failureGroup = record({
+  id: string,
+  projectId: string,
+  environment: string,
+  case: string,
+  step: string,
+  category: choice(TestFailureCategory),
+  occurrences: array(failureOccurrence),
+  resolved: (value) => value === undefined || failureOccurrence(value)
+})
+
 /** 生成安全的接口路径段。 */
 const segment = encodeURIComponent
 
 /** 统一测试 API。所有方法均由调用方传入取消信号，失败通过 Promise 拒绝。 */
 export const testing = {
+  /** 读取近期同类失败与已核验的复测结果。
+   * @param projectId 已选项目，空字符串读取全局。
+   * @param signal 离开列表时取消查询。
+   * @returns 按最近一次失败排序的组。
+   */
+  failureGroups: (projectId: string, signal: AbortSignal) =>
+    call<TestFailureGroup[]>(
+      '/failure-groups?project=' + segment(projectId),
+      Method.Get,
+      signal,
+      array(failureGroup)
+    ),
+  /**读取可交给研发的脱敏文本。
+   * @param id 持久报告身份。
+   * @param signal 关闭预览时取消读取。
+   * @param step 原报告中的具体结果坐标，省略时读取首个实际失败。
+   * @returns 与复制内容一致的纯文本对象。
+   */
+  defectSummary: (id: string, signal: AbortSignal, step?: Pick<TestResult, 'batch' | 'index'>) => {
+    const query = step
+      ? '?' + new URLSearchParams({ batch: String(step.batch), index: String(step.index) })
+      : ''
+    return call<{ text: string; reportPath: string }>(
+      `/runs/${segment(id)}/defect-summary${query}`,
+      Method.Get,
+      signal,
+      record({ text: string, reportPath: string })
+    )
+  },
   /** 打开受控浏览器。
    * @param value 已登记环境与录制用途。
    * @param signal 调用取消。
@@ -914,6 +980,8 @@ export const testing = {
       /** 继续补齐已保存资产，省略时新建。 */ resume?: TestFlowDraftSource
       /** 本轮单用例用户选择补齐的字段。 */ caseAnswers?: TestCaseDraftAnswer[]
       /** 本轮跳过关联源码，省略时自动按项目关联解析。 */ skipSource?: boolean
+      /** 是否参考已有用例，缺省开启。 */ useExisting?: boolean
+      /** 仅参考该环境允许的登记夹具。 */ fixtureEnvironmentId?: string
     },
     signal: AbortSignal
   ) => call<TestAsset>('/drafts', Method.Post, signal, asset, value, 125000),
@@ -968,6 +1036,30 @@ export const testing = {
    */
   run: (id: string, signal: AbortSignal) =>
     call<TestRun>(`/runs/${segment(id)}`, Method.Get, signal, run),
+  /** 查询环境检测与报告共用的最近 Chromium 任务。
+   * @param signal 关闭设置时取消读取。
+   * @returns 本机任务快照，服务从未受理时为空。
+   * @throws 服务不可达或响应无效。
+   * @example
+   * const task = await testing.browserEnvironment(new AbortController().signal)
+   */
+  browserEnvironment: (signal: AbortSignal) =>
+    call<TestBrowserRecovery | null>(
+      '/browser-environment',
+      Method.Get,
+      signal,
+      (value) => value === null || browserRecovery(value)
+    ),
+  /** 请求后台空白页检测或已明确选择的 Chromium 修复。
+   * @param action 检测或安装。
+   * @param signal 当前页面的等待取消信号。
+   * @returns 服务受理的任务，包括已在进行的同一安装。
+   * @throws 请求失败或响应无效。
+   */
+  startBrowserEnvironment: (action: TestBrowserRecoveryAction, signal: AbortSignal) =>
+    call<TestBrowserRecovery>('/browser-environment', Method.Post, signal, browserRecovery, {
+      action
+    }),
   /** 受理报告里的浏览器安装或空白页检测，关闭页面后的进度由服务保存。
    * @param id 来源报告 ID。
    * @param action 用户确认的维护动作。
@@ -1132,6 +1224,36 @@ export const testing = {
    */
   saveLink: (value: TestConversationLink, signal: AbortSignal) =>
     call<TestConversationLink>('/links', Method.Put, signal, link, value),
+  /** 读取归属当前项目的单项资产。
+   * @param project 项目身份。
+   * @param id 现有资产身份。
+   * @param signal 取消信号。
+   * @returns 已保存资产。服务错误时拒绝。
+   */
+  projectAsset: (project: string, id: string, signal: AbortSignal) =>
+    call<TestAsset>(
+      `/projects/${segment(project)}/assets/${segment(id)}`,
+      Method.Get,
+      signal,
+      asset
+    ),
+  /** 在已关联的 Bot 或 Agent 会话中明确提交共享需求规则的变更。
+   * @param value 当前会话、规则版本、确认原话及预期。
+   * @param signal 取消信号。
+   * @returns 更新后的任务。并发规则变更时拒绝。
+   */
+  correctRequirement: (
+    value: {
+      /** 来源工作台。 */ kind: TestSource
+      /** 原窗口。 */ sessionId: string
+      /** 被引用的稳定规则。 */ ruleId: string
+      /** 用户核对时所见的规则版本。 */ revision: number
+      /** 用户确认原话。 */ source: string
+      /** 明确的新预期。 */ expected: string
+    },
+    signal: AbortSignal
+  ) =>
+    call<TestDevelopmentTask>('/links/requirement-confirmation', Method.Post, signal, task, value),
   /** 手工补充原话及已确认预期。
    * @param id 关联任务 ID。
    * @param value 原窗口、原话与预期。

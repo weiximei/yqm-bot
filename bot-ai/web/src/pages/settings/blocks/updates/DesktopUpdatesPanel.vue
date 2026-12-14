@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 桌面软件更新私有区块。挂载时刷新原生状态，卸载时取消检查及进度读取。已确认的安装由桌面持有。无 Props、事件或插槽。 */
+/** 设置的桌面软件更新区块。离开时释放进度读取，已确认的安装由桌面持有。无事件或插槽。 */
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import DOMPurify from 'dompurify'
 import { Marked } from 'marked'
@@ -12,6 +12,10 @@ import {
   type DesktopUpdateState
 } from '@/services/desktop-updates'
 
+/** 环境检测打开时可发现从原软件更新分类发起的任务。 */
+const props = defineProps<{
+  /** 空闲时继续读取原生状态，默认只跟踪进行中的任务。 */ monitor?: boolean
+}>()
 /** 当前包版本由桌面提供。 */
 const version = desktopApplication()?.version || '开发构建'
 /** 当前 Desktop 状态，首次读取前为空。 */
@@ -26,6 +30,8 @@ const error = ref('')
 const lifetime = new AbortController()
 /** 单个进度刷新定时器，离开时回收。 */
 let timer: ReturnType<typeof setTimeout> | undefined
+/** 正在读取的状态快照，执行新操作时取消以免旧响应覆盖新状态。 */
+let statusRequest: AbortController | undefined
 /** 用户暂缓的候选版本，主动重新检查可再次查看。 */
 const deferred = ref('')
 /** 等待或安装期间禁用重复提交。 */
@@ -114,19 +120,33 @@ function shouldPoll(phase?: DesktopUpdatePhase): boolean {
 
 /** 读取最新状态，操作进行时按固定频率逐次刷新。 */
 async function refresh(): Promise<void> {
+  const current = new AbortController()
+  statusRequest = current
+  const signal = AbortSignal.any([lifetime.signal, current.signal])
   try {
-    const snapshot = await readDesktopUpdate(DesktopUpdateAction.Status, lifetime.signal)
-    if (lifetime.signal.aborted || requesting.value) return
+    const snapshot = await readDesktopUpdate(DesktopUpdateAction.Status, signal)
+    if (signal.aborted) return
     state.value = snapshot
-    if (shouldPoll(snapshot.phase) && !requesting.value) timer = setTimeout(refresh, 400)
+    error.value = ''
   } catch (cause) {
-    if (!lifetime.signal.aborted) {
+    if (!signal.aborted) {
       error.value = cause instanceof Error ? cause.message : '无法读取桌面更新状态。'
       state.value = undefined
     }
   } finally {
-    if (!lifetime.signal.aborted) loading.value = false
+    if (statusRequest === current) statusRequest = undefined
+    if (!signal.aborted) {
+      loading.value = false
+      schedule()
+    }
   }
+}
+
+/** 等待实际进度更新；环境检测在空闲时减少读取频率。 */
+function schedule(): void {
+  clearTimeout(timer)
+  if (shouldPoll(state.value?.phase)) timer = setTimeout(refresh, 400)
+  else if (props.monitor) timer = setTimeout(refresh, 3000)
 }
 
 /** 发起检查或候选版本的安装确认，调用结束后继续读取后台安装进展。
@@ -134,6 +154,8 @@ async function refresh(): Promise<void> {
  */
 async function run(action: DesktopUpdateAction.Check | DesktopUpdateAction.Install): Promise<void> {
   if (busy.value) return
+  statusRequest?.abort()
+  clearTimeout(timer)
   requesting.value = true
   error.value = ''
   if (action === DesktopUpdateAction.Check) {
@@ -158,7 +180,7 @@ async function run(action: DesktopUpdateAction.Check | DesktopUpdateAction.Insta
   } finally {
     if (!lifetime.signal.aborted) {
       requesting.value = false
-      if (shouldPoll(state.value?.phase)) timer = setTimeout(refresh, 400)
+      schedule()
     }
   }
 }

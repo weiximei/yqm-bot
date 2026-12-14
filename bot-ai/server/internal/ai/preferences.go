@@ -1,9 +1,23 @@
 package ai
 
 import (
+	"regexp"
 	"strings"
 	"unicode"
 )
+
+// modelID 保留兼容接口模型标识的命名空间和版本分隔符。
+var modelID = regexp.MustCompile(`^[a-zA-Z0-9_./:@-]{0,160}$`)
+
+// ValidModelID 校验模型标识格式。ACP 允许原始选项，具体取值由实际会话目录核对。
+//
+//	ok := ai.ValidModelID(ai.ModeACP, "custom-model[1m]")
+func ValidModelID(mode Mode, value string) bool {
+	if mode == ModeACP {
+		return len(value) <= 160 && strings.TrimSpace(value) == value && !strings.ContainsFunc(value, unicode.IsControl)
+	}
+	return modelID.MatchString(value)
+}
 
 // Effort 是连接公布的推理选项标识。空串交由工具使用默认设置。
 type Effort string

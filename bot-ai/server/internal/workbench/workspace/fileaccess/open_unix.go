@@ -1,6 +1,6 @@
 //go:build unix
 
-package workspacefiles
+package fileaccess
 
 import "syscall"
 

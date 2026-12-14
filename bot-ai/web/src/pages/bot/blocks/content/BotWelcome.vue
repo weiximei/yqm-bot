@@ -29,7 +29,6 @@ const emit = defineEmits<{
   /** 任一对话受理或结算后，请求刷新侧栏投影。 */ historyChanged: []
   /** 打开当前助手的配置。 */ configure: [botId: string]
   /** 打开公共 AI 设置。 */ openSettings: []
-  /** 当前会话设置侧栏是否打开。 */ conversationPanel: [open: boolean]
 }>()
 </script>
 
@@ -55,7 +54,6 @@ const emit = defineEmits<{
       @testing-task="emit('testingTask', $event)"
       @testing-projects="emit('testingProjects')"
       @testing-settings="emit('testingSettings')"
-      @conversation-panel="bot.id === selectedId && emit('conversationPanel', $event)"
     />
   </main>
   <main

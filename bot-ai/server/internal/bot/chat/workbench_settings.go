@@ -4,10 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
-	"unicode"
 
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/ai"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/ai/adapter"
@@ -15,9 +13,6 @@ import (
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/bot"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/conversation"
 )
-
-// modelID 允许常见兼容模型标识中的命名空间和版本分隔符。
-var modelID = regexp.MustCompile(`^[a-zA-Z0-9_./:@-]{0,160}$`)
 
 // ErrWorkbenchSettingsConflict 表示公共设置已被其他窗口改动，或连接已切换。
 var ErrWorkbenchSettingsConflict = conversation.ErrSettingsConflict
@@ -60,7 +55,7 @@ func (chat *ChatService) CheckAI(ctx context.Context, providers ...bot.Provider)
 //
 //	choices, err := chat.AICatalog(ctx, ai.ProviderClaude, "", true)
 func (chat *ChatService) AICatalog(ctx context.Context, provider bot.Provider, model string, allModels bool) (ai.Catalog, error) {
-	if !ai.ValidProvider(provider) || !validModelID(ai.ModeACP, model) {
+	if !ai.ValidProvider(provider) || !ai.ValidModelID(ai.ModeACP, model) {
 		return ai.Catalog{}, bot.ErrInput
 	}
 	if allModels {
@@ -144,7 +139,7 @@ func (chat *ChatService) SaveAIPreferences(ctx context.Context, mode ai.Mode, ve
 		return view, ErrWorkbenchSettingsConflict
 	}
 	preferences.Model = strings.TrimSpace(preferences.Model)
-	if !validModelID(mode, preferences.Model) || !validEffort(mode, preferences.Effort) {
+	if !ai.ValidModelID(mode, preferences.Model) || !validEffort(mode, preferences.Effort) {
 		return view, fmt.Errorf("%w: 模型名称或思考等级无效", bot.ErrInput)
 	}
 	if mode == ai.ModeACP && preferences != (ai.Preferences{}) {
@@ -182,15 +177,6 @@ func (chat *ChatService) SaveAIPreferences(ctx context.Context, mode ai.Mode, ve
 	return view, err
 }
 
-// validModelID 让 ACP 使用不含控制字符的原始模型标识，实际选项由适配器目录校验。
-// 兼容 HTTP 仍沿用原有模型命名规则。
-func validModelID(mode ai.Mode, value string) bool {
-	if mode == ai.ModeACP {
-		return len(value) <= 160 && strings.TrimSpace(value) == value && !strings.ContainsFunc(value, unicode.IsControl)
-	}
-	return modelID.MatchString(value)
-}
-
 // validEffort 校验当前连接支持的等级枚举。
 func validEffort(mode ai.Mode, effort ai.Effort) bool {
 	return effort == ai.EffortDefault || ((mode == ai.ModeCLI || mode == ai.ModeACP) && ai.SupportsEffort(mode, effort))
@@ -222,7 +208,7 @@ func (chat *ChatService) AICommands(ctx context.Context, provider bot.Provider, 
 
 // connectionForInspection 核验公开连接标识与启用状态，并登记一次有界本机检查。
 func (chat *ChatService) connectionForInspection(ctx context.Context, provider bot.Provider, connectionID, model string) (ai.Model, func(), error) {
-	if !validModelID(ai.ModeACP, model) {
+	if !ai.ValidModelID(ai.ModeACP, model) {
 		return nil, nil, bot.ErrInput
 	}
 	configured, err := chat.inspectableConnection(ctx, provider, connectionID, true)

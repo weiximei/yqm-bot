@@ -18,11 +18,15 @@ const props = withDefaults(
   }
 )
 
-/** 在点击附属区非按钮内容时，把焦点交还给同组输入控件。
+/** 点击附属区的空白或静态内容时聚焦正文，保留原生操作控件的点击和焦点。
  * @param event 附属区收到的原生点击。
  */
 function handleInputGroupAddonClick(event: MouseEvent): void {
-  if (event.target instanceof Element && event.target.closest('button')) return
+  if (
+    event.target instanceof Element &&
+    event.target.closest('button, a[href], input, select, textarea, label')
+  )
+    return
   if (event.currentTarget instanceof HTMLElement) {
     event.currentTarget.parentElement
       ?.querySelector<HTMLElement>('[data-slot="input-group-control"]')

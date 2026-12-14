@@ -21,12 +21,9 @@
   flex: 1;
   background: var(--background);
 }
-/* 正文、提示和输入框共享阅读宽度。常规视口两侧留出悬浮导航的安全空间。 */
+/* 正文、提示和输入框共享居中的阅读宽度，窄容器按比例缩小内边距。 */
 .bot-reading-column {
-  width: min(
-    840px,
-    calc(100% - min(2 * max(var(--workspace-navigation-clearance, 56px), 24px), 22%))
-  );
+  width: min(840px, calc(100% - min(48px, 22%)));
   min-width: 0;
   margin-inline: auto;
 }

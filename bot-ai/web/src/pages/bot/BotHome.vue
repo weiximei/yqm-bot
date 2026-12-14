@@ -52,14 +52,13 @@ const historyOpen = defineModel<boolean>('historyOpen', { default: false })
 const props = defineProps<{
   /** 当前工作台可见时读取本机指标。 */ active: boolean
 }>()
-/** 工作台仅通知外壳处理共享设置和侧栏避让。 */
+/** 工作台将共享设置、历史交接和测试入口交给应用外壳。 */
 const emit = defineEmits<{
   /** 打开关联的共同测试任务。 */ testingTask: [value: TestDevelopmentTask]
   /** 打开测试项目接入。 */ testingProjects: []
   /** 打开全局测试设置。 */ testingSettings: []
   /** 已由 Go 保存草稿的交接会话。 */ handoff: [session: AgentSession]
   /** 打开公共 AI 设置。 */ openSettings: []
-  /** 当前会话设置侧栏的可见状态。 */ conversationPanel: [open: boolean]
 }>()
 /** 最近确认的历史定位地址，从首页传到对话区。 */
 const historyLocation = shallowRef<HistoryLocation>()
@@ -336,7 +335,6 @@ async function confirmDelete(): Promise<void> {
 watch(busy, (writing) => {
   if (!writing && historyRefreshDeferred) return refreshHistory()
 })
-watch([selectedId, conversationVisible], () => emit('conversationPanel', false))
 watch(dialog, (current, prior) => {
   if (current === null && prior !== null) operationError.value = ''
 })
@@ -393,7 +391,6 @@ defineExpose({ returnToHistory })
         @testing-task="emit('testingTask', $event)"
         @testing-projects="emit('testingProjects')"
         @testing-settings="emit('testingSettings')"
-        @conversation-panel="emit('conversationPanel', $event)"
       />
     </div>
     <HistoryDrawer

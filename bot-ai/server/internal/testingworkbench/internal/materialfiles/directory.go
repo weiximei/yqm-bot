@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/testingworkbench/internal/workspacefiles"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/workbench/workspace/fileaccess"
 )
 
 const (
@@ -19,7 +19,7 @@ const (
 	// MaxBytes 是一次提交的原始文件字节上限。
 	MaxBytes = 10 << 20
 	// MaxPath 是资料相对路径的字节上限。
-	MaxPath = workspacefiles.MaxRelativePath
+	MaxPath = fileaccess.MaxRelativePath
 	// MaxMarkdownBytes 是单份 Markdown 的大小上限。
 	MaxMarkdownBytes = 128 << 10
 	// MaxImageBytes 是单份原型图的大小上限。
@@ -55,7 +55,7 @@ type File struct {
 //
 //	view, err := materialfiles.Browse(ctx, workspace.Root, "docs")
 func Browse(ctx context.Context, root, relative string) (Directory, error) {
-	folder, err := workspacefiles.OpenDirectory(ctx, root, relative)
+	folder, err := fileaccess.OpenDirectory(ctx, root, relative)
 	if err != nil {
 		return Directory{}, err
 	}
@@ -65,18 +65,18 @@ func Browse(ctx context.Context, root, relative string) (Directory, error) {
 		view.Parent = parent
 	}
 	budget := scanLimit
-	err = workspacefiles.Scan(ctx, folder, &budget, func(entry fs.DirEntry) error {
+	err = fileaccess.Scan(ctx, folder, &budget, func(entry fs.DirEntry) error {
 		child := path.Join(relative, entry.Name())
-		if !entry.IsDir() || !workspacefiles.ValidRelative(child) {
+		if !entry.IsDir() || !fileaccess.ValidRelative(child) {
 			return nil
 		}
 		if len(view.Directories) >= directoryLimit {
-			return workspacefiles.ErrScanLimit
+			return fileaccess.ErrScanLimit
 		}
 		view.Directories = append(view.Directories, Entry{Name: entry.Name(), Path: child})
 		return nil
 	})
-	if errors.Is(err, workspacefiles.ErrScanLimit) {
+	if errors.Is(err, fileaccess.ErrScanLimit) {
 		view.Truncated = true
 	} else if err != nil {
 		return Directory{}, err
@@ -90,10 +90,10 @@ func Browse(ctx context.Context, root, relative string) (Directory, error) {
 //
 //	files, err := materialfiles.Read(ctx, workspace.Root, "docs/specs")
 func Read(ctx context.Context, root, relative string) ([]File, error) {
-	if !workspacefiles.ValidRelative(relative) {
-		return nil, workspacefiles.ErrUnavailable
+	if !fileaccess.ValidRelative(relative) {
+		return nil, fileaccess.ErrUnavailable
 	}
-	folder, err := workspacefiles.OpenDirectory(ctx, root, relative)
+	folder, err := fileaccess.OpenDirectory(ctx, root, relative)
 	if err != nil {
 		return nil, err
 	}
@@ -118,14 +118,14 @@ type fileBatch struct {
 
 // readFolder 在当前已固定的目录句柄中读取一层，并逐个进入实际子目录。
 func (b *fileBatch) readFolder(ctx context.Context, folder *os.Root, relative string) error {
-	return workspacefiles.Scan(ctx, folder, &b.remaining, func(entry fs.DirEntry) error {
+	return fileaccess.Scan(ctx, folder, &b.remaining, func(entry fs.DirEntry) error {
 		name := entry.Name()
 		relativeName := path.Join(relative, name)
-		if !workspacefiles.ValidRelative(relativeName) {
+		if !fileaccess.ValidRelative(relativeName) {
 			return nil
 		}
 		if entry.IsDir() {
-			child, err := workspacefiles.OpenChild(folder, name)
+			child, err := fileaccess.OpenChild(folder, name)
 			if err != nil {
 				return err
 			}
@@ -139,7 +139,7 @@ func (b *fileBatch) readFolder(ctx context.Context, folder *os.Root, relative st
 		if len(b.files) >= MaxFiles {
 			return errors.New("每批最多 32 份资料，请选择更小的子目录")
 		}
-		data, err := workspacefiles.ReadRegular(folder, name, size)
+		data, err := fileaccess.ReadRegular(folder, name, size)
 		b.bytes += len(data)
 		if b.bytes > MaxBytes {
 			return errors.New("每批资料合计最多 10 MiB，请选择更小的子目录")

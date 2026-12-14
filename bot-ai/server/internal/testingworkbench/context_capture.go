@@ -277,10 +277,16 @@ func (s *Service) settleContext(job contextJob, target *Requirement, result cont
 			}
 		}
 		if expected != "" {
+			item.UserConfirmed = true
 			task.Revision++
 			item.Coverage, item.CoverageRevision = CoveragePending, task.Revision
 			if previous != nil && !previous.Superseded {
 				previous.Superseded = true
+				item.ChatPointID, item.ChatModule, item.ChatConnection = previous.ChatPointID, previous.ChatModule, previous.ChatConnection
+				item.ChatPreferences = previous.ChatPreferences
+				if item.ChatPointID != "" {
+					item.History = append(append([]RuleRevision(nil), previous.History...), RuleRevision{Revision: previous.CoverageRevision, Expected: previous.Expected, AssetID: previous.AssetID})
+				}
 				item.PriorAssetID = previous.AssetID
 				if item.PriorAssetID == "" {
 					item.PriorAssetID = previous.PriorAssetID

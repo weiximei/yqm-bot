@@ -22,6 +22,7 @@ import collapse from '@/assets/bot/collapse.svg'
 import add from '@/assets/testing/navigation-add.svg'
 import type { TestProject } from '@/services/testing-types'
 import flow from '@/assets/testing/library/flow-navigation.svg'
+import requirement from '@/assets/testing/requirements/sparkles.svg'
 import { TestingView, viewLabel } from '../../presentation'
 
 /** 当前项目及导航显示。 */
@@ -47,6 +48,7 @@ const emit = defineEmits<{
 const entries = [
   { view: TestingView.Overview, icon: overview },
   { view: TestingView.Task, icon: file },
+  { view: TestingView.Requirements, icon: requirement },
   { view: TestingView.Projects, icon: monitor },
   { view: TestingView.Library, icon: file },
   { view: TestingView.Flows, icon: flow },

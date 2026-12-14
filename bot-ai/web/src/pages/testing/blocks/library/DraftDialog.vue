@@ -67,6 +67,10 @@ const environmentId = ref('')
 const pagePath = ref('')
 /** 已关联项目默认参考源码。 */
 const useSource = ref(true)
+/** AI 可参考同项目已保存的用例。 */
+const useExisting = ref(true)
+/** 提供环境专用的夹具，无页面时可单独选择。 */
+const fixtureEnvironmentId = ref('')
 /** 可用于受限后台起草的连接列表。 */
 const choices = ref<AIConnectionChoice[]>([])
 /** 连接列表读取失败时可选用默认连接。 */
@@ -101,6 +105,7 @@ const pageReadFailed = computed(
 )
 /** 可读的标题在同一区块内随结果更新。 */
 const title = computed(() => {
+  if (saved.value?.reused) return '找到已有用例'
   if (saved.value) return saved.value.kind === AssetKind.Flow ? '流程草稿已生成' : '用例草稿已生成'
   if (props.completing)
     return props.completing.kind === AssetKind.Case ? 'AI 补齐用例' : 'AI 补齐环节'
@@ -146,6 +151,8 @@ watch(
     environmentId.value = prior?.page?.environmentId ?? ''
     pagePath.value = prior?.page?.path ?? ''
     useSource.value = !prior?.skipSource
+    useExisting.value = prior?.useExisting ?? true
+    fixtureEnvironmentId.value = prior?.fixtureEnvironmentId ?? ''
     caseInputs.value = Object.fromEntries(
       (prior?.caseAnswers ?? []).map((answer) => [caseDraftGapKey(answer), answer.value])
     )
@@ -218,6 +225,8 @@ function submit(): void {
     caseAnswers: completingCase.value ? caseAnswers.value : undefined,
     module: module.value,
     connectionId: connection.value,
+    useExisting: useExisting.value,
+    fixtureEnvironmentId: environmentId.value || fixtureEnvironmentId.value || undefined,
     page:
       environmentId.value && !completingCaseFields.value
         ? { environmentId: environmentId.value, path }
@@ -275,7 +284,9 @@ function submitText(): void {
         >
           {{
             saved
-              ? '已保存草稿'
+              ? saved.reused
+                ? '已匹配用例'
+                : '已保存草稿'
               : waiting
                 ? generation?.status === DraftStatus.Waiting
                   ? '生成中'
@@ -297,7 +308,7 @@ function submitText(): void {
         v-if="waiting && generation"
         :generation="generation"
         :environment="
-          environments.find(({ id }) => id === generation?.options.page?.environmentId)?.name ?? ''
+          environments.find(({ id }) => id === generation?.options.fixtureEnvironmentId)?.name ?? ''
         "
         :has-source="!!workspaceId && !completingCaseFields"
         :checking="checking"
@@ -309,7 +320,19 @@ function submitText(): void {
           <summary class="mb-2 cursor-pointer">查看生成阶段</summary>
           <DraftTimeline :job="generation.job" />
         </details>
+        <div v-if="saved.reused" class="grid gap-3">
+          <p>
+            {{
+              assets.find(({ id }) => id === saved?.id)?.current?.definition.name ||
+              saved.draft.name
+            }}
+          </p>
+          <footer class="testing-dialog-actions">
+            <Button type="button" size="sm" @click="emit('view', saved)">打开已有用例</Button>
+          </footer>
+        </div>
         <DraftReview
+          v-else
           :asset="saved"
           :assets="assets"
           :has-environment="!!environments.length"
@@ -318,6 +341,7 @@ function submitText(): void {
           @complete="emit('complete', saved)"
           @configure="emit('configure', saved)"
           @trial="emit('trial', saved)"
+          @source="emit('view', $event)"
         />
       </template>
       <div v-else-if="remoteBusy" class="grid gap-3 text-xs">
@@ -464,6 +488,13 @@ function submitText(): void {
             </option>
           </select>
         </label>
+        <div v-if="!completingCaseFields" class="grid gap-1">
+          <label class="flex items-center justify-between gap-3 text-xs">
+            关联已有用例
+            <Switch v-model="useExisting" aria-label="关联已有用例" />
+          </label>
+          <p v-if="!useExisting" class="testing-muted">本轮可继续使用项目测试夹具。</p>
+        </div>
         <div v-if="workspaceId && !completingCaseFields" class="grid gap-1">
           <label class="flex items-center justify-between gap-3 text-xs">
             参考关联源码
@@ -506,6 +537,15 @@ function submitText(): void {
           <p v-else-if="inline" class="testing-muted">
             已知页面路径、按钮文案或稳定标识时，可直接写入测试目标。
           </p>
+          <label v-if="!environmentId" class="testing-field">
+            夹具参考环境
+            <select v-model="fixtureEnvironmentId" class="testing-select !bg-background">
+              <option value="">仅参考通用夹具</option>
+              <option v-for="item in environments" :key="item.id" :value="item.id">
+                {{ item.name }}
+              </option>
+            </select>
+          </label>
         </template>
         <p v-if="inputError" :id="errorId" class="text-xs text-danger" role="alert">
           {{ inputError }}

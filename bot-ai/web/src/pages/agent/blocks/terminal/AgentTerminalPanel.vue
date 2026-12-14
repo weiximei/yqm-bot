@@ -348,7 +348,7 @@ const historyLabels: Record<NativeTerminalHistory, string> = {
 
 .agent-terminal {
   grid-template-columns: minmax(0, 1fr);
-  margin: 12px max(24px, var(--workspace-navigation-clearance)) 20px 20px;
+  margin: 12px 20px 20px;
 }
 @media (max-width: 640px) {
   .agent-terminal {

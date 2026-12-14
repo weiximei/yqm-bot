@@ -82,6 +82,9 @@ test('悬浮栏停靠与关闭即时预览，偏好保存后使用顶部备用�
   await expect(brand).toBeVisible()
   expect(await floating.boundingBox()).toEqual(position)
   await sidebar.click()
+  const header = settings.locator('.settings-header-content')
+  const preview = settings.locator('.settings-body')
+  const rightLayout = await Promise.all([header.boundingBox(), preview.boundingBox()])
   await expect(settings.getByText('在窗口右侧，随时切换工作台')).toBeVisible()
   await page.screenshot({ path: info.outputPath('navigation-right.png'), animations: 'disabled' })
   await dock.click()
@@ -89,12 +92,14 @@ test('悬浮栏停靠与关闭即时预览，偏好保存后使用顶部备用�
   await expect(settings.getByText('在窗口左侧，随时切换工作台')).toBeVisible()
   await expect(brand).toBeVisible()
   await expect(floating).toHaveCSS('left', '8px')
+  expect(await Promise.all([header.boundingBox(), preview.boundingBox()])).toEqual(rightLayout)
   await startup.click()
   await page.getByRole('option', { name: 'Agent 工作台', exact: true }).click()
   await show.click()
   await page.getByRole('option', { name: '关闭悬浮导航', exact: true }).click()
   await expect(settings.getByText('使用顶部导航切换工作台')).toBeVisible()
   const fallback = page.getByRole('navigation', { name: '备用导航', exact: true })
+  expect(await Promise.all([header.boundingBox(), preview.boundingBox()])).toEqual(rightLayout)
   await expect(fallback.getByRole('button', { name: '设置', exact: true })).toHaveAttribute(
     'aria-current',
     'page'

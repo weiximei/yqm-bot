@@ -112,7 +112,8 @@ export enum TestSource {
   /** Bot 对话。 */ Bot = 'bot',
   /** Agent 聊天。 */ Agent = 'agent',
   /** 终端会话，非结构化内容须补录。 */ Terminal = 'terminal',
-  /** 导入的需求资料。 */ Material = 'material'
+  /** 导入的需求资料。 */ Material = 'material',
+  /** 需求会话中的共享规则。 */ RequirementChat = 'requirement_chat'
 }
 
 /** 项目方提供的测试部署。 */
@@ -252,6 +253,28 @@ export enum TestStepDelay {
   /** 慢速演示停留 2 秒。 */ TwoSeconds = 2000
 }
 
+/** 生成服务为草稿和运行快照核验的数据来源。 */
+export enum TestDraftDataKind {
+  /** 已保存用例或其准备步骤。 */ Case = 'case',
+  /** 项目登记的上传文件。 */ Fixture = 'fixture',
+  /** 在运行时读取的前序输出。 */ Output = 'output',
+  /** 自由文本示例。 */ Sample = 'sample',
+  /** 运行前待填参数。 */ Input = 'input'
+}
+
+/** 数据发现结果对应的用例、步骤或编排坐标，不含实际业务输入。 */
+export interface TestDraftDataSource {
+  /** 服务核验出的来源类型。 */ kind: TestDraftDataKind
+  /** 从 1 开始的 YAML 步骤号。 */ step?: number
+  /** 从 1 开始的编排环节号。 */ member?: number
+  /** 原用例 ID，其他来源省略。 */ assetId?: string
+  /** 原用例核对时的修订。 */ revision?: number
+  /** 原用例历史版本，当前定义省略。 */ version?: number
+  /** 用例名、文件名或输入名。 */ name?: string
+  /** 运行时从前序步骤读取的输出名。 */ output?: string
+  /** 只适用的项目环境身份，通用文件省略。 */ environmentId?: string
+}
+
 /** 可以试跑和版本化的测试内容。 */
 export interface TestDefinition {
   /** 资产名称。 */ name: string
@@ -262,6 +285,7 @@ export interface TestDefinition {
   /** 用例的有序操作。 */ steps: TestStep[]
   /** 流程或套件的有序成员。 */ members: TestMember[]
   /** Playwright 脚本冻结引用。 */ script?: TestScriptRef
+  /** 服务随定义记录的生成来源，手工和历史定义可省略。 */ dataSources?: TestDraftDataSource[]
 }
 
 /** 历史中不可修改的资产版本。 */
@@ -278,7 +302,8 @@ export enum TestCaseDraftField {
   /** 导航或断言使用的站内路径。 */ Path = 'path',
   /** 当前策略的定位值。 */ Target = 'target',
   /** 文本断言的预期结果。 */ Expected = 'expected_text',
-  /** 读取步骤的输出变量。 */ Output = 'output'
+  /** 读取步骤的输出变量。 */ Output = 'output',
+  /** 上传需要的项目夹具文件名。 */ Fixture = 'fixture'
 }
 
 /** 当前修订的待补位置。 */
@@ -332,6 +357,7 @@ export interface TestAsset {
   /** 草稿并发版本。 */ revision: number
   /** 可独立试跑的修订草稿。 */ draft: TestDefinition
   /** AI 草稿需先处理的缺项，历史资产可缺省。 */ draftGaps?: TestCaseDraftGap[]
+  /** 生成结果直接推荐已保存用例。 */ reused?: boolean
   /** 已确认的历史版本。 */ versions: TestVersion[]
   /** 当前执行定义，旧资产可回退到最近的历史版本。 */ current?: {
     /** 生效的草稿修订号。 */ revision: number
@@ -398,6 +424,7 @@ export interface TestBatch {
   /** 冻结的草稿修订号。 */ revision?: number
   /** 冻结的当前定义修订号。 */ currentRevision?: number
   /** Playwright 脚本冻结引用。 */ script?: TestScriptRef
+  /** 本轮冻结的准备步骤与绑定来源。 */ dataSources?: TestDraftDataSource[]
 }
 
 /** 同资产版本、视口和步骤的截图基准。 */
@@ -541,6 +568,35 @@ export interface TestRun {
   /** 是否为可单独复测成员的套件。 */ suite: boolean
 }
 
+/** 运行报告可用于分享和聚合的失败分类。 */
+export enum TestFailureCategory {
+  /** 无具体诊断的步骤故障。 */ Operation = 'operation',
+  /** 业务或界面断言不符。 */ Assertion = 'assertion',
+  /** 目标不存在、重复或不能操作。 */ Target = 'target',
+  /** 站点要求测试账号登录。 */ Login = 'login',
+  /** 前置条件或执行过程受阻。 */ Blocked = 'blocked',
+  /** 浏览器启动或运行故障。 */ Browser = 'browser'
+}
+
+/** 一轮参与失败聚合或验证的报告。 */
+export interface TestFailureOccurrence {
+  /** 本机报告 ID。 */ runId: string
+  /** 终态或受理时间，RFC 3339。 */ at: string
+  /** 当轮被测版本。 */ version: string
+}
+
+/** 同项目、环境及步骤中的同类失败，覆盖有限历史。 */
+export interface TestFailureGroup {
+  /** 按稳定故障坐标计算的聚合身份。 */ id: string
+  /** 打开报告使用的项目。 */ projectId: string
+  /** 最近发生时的环境名称。 */ environment: string
+  /** 用例或环节名称。 */ case: string
+  /** 冻结的步骤名称，运行级受阻为空。 */ step: string
+  /** 服务确认的故障分类。 */ category: TestFailureCategory
+  /** 每轮一项，按发生时间倒序。 */ occurrences: TestFailureOccurrence[]
+  /** 通过关联复测覆盖失败后提供。 */ resolved?: TestFailureOccurrence
+}
+
 /** 环境确认的实际部署版本。 */
 export interface TestDeploymentEvidence {
   /** 目标环境读回的版本。 */ version: string
@@ -608,6 +664,7 @@ export interface TestConversationLink {
 export enum TestCoverage {
   /** 等待确认预期。 */ Clarify = 'clarify',
   /** 等待后台核对。 */ Pending = 'pending',
+  /** 已确认，等待发起生成。 */ Uncovered = 'uncovered',
   /** 已有版本准确覆盖。 */ Existing = 'existing',
   /** 已生成独立建议稿。 */ Draft = 'draft',
   /** 单条生成失败，可重试。 */ Failed = 'failed'
@@ -640,6 +697,7 @@ export interface TestRequirement {
   /** 图文冲突的另一份资料。 */ conflictMaterialId?: string
   /** 冲突另一侧的相对文件名。 */ conflictMaterialName?: string
   /** 用户已明确核对当前预期。 */ userConfirmed?: boolean
+  /** 跨会话更正时保留的测试点身份。 */ chatPointId?: string
 }
 
 /** 合法项目用例的可能覆盖关系。 */

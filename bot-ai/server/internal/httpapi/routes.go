@@ -144,6 +144,7 @@ func New(host string, check func(context.Context) error, assets fs.FS, services 
 	airoutes.Register(mux, services.Chat, services.Releases, services.Installations, saveTerminalHistory)
 	agentroutes.Register(mux, services.Agents, services.Streams)
 	workbenchroutes.Register(mux, services.Workspaces, services.PersonalProfile, services.Usage, services.Budget, services.Testing)
+	workbenchroutes.RegisterChatFiles(mux, services.Agents, services.Chat, services.Testing)
 	workbenchroutes.RegisterGit(mux, services.Workspaces, services.Git)
 	workbenchroutes.RegisterReviewComments(mux, services.ReviewComments, services.Agents, services.Chat, services.Streams)
 	workbenchroutes.RegisterWorktreeReview(mux, services.Workspaces, services.Git, services.Budget, services.Agents)

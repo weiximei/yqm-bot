@@ -260,6 +260,7 @@ func runCycle(ctx context.Context, listener net.Listener, dataDir, webDir, contr
 		stopCompaction()
 		<-compactionDone
 		installations.Close()
+		releases.CloseTerminalPreparation()
 		profiles.Terminals().Close()
 		chat.CloseToolAuth()
 		return db.Close()

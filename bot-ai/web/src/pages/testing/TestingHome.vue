@@ -55,6 +55,7 @@ import RunReport from './blocks/runs/RunReport.vue'
 import TestingAutomation from './blocks/automation/TestingAutomation.vue'
 import TestingTask from './blocks/tasks/TestingTask.vue'
 import TestingTaskList from './blocks/tasks/TestingTaskList.vue'
+import RequirementChatWorkspace from './blocks/requirements/RequirementChatWorkspace.vue'
 import './testing.css'
 
 /** 外壳入口状态，浏览器回退时替换 location。 */
@@ -93,6 +94,8 @@ const scroller = useTemplateRef('scroller')
 const filter = ref('all')
 /** 最新与编辑器同步的草稿。 */
 const editor = shallowRef<TestAsset>()
+/** 由需求会话打开的资产在退出编辑后回到原会话。 */
+const requirementReturn = shallowRef<{ projectId: string; sessionId: string; assetId: string }>()
 /** 最近的报告快照，与索引独立更新。 */
 const report = shallowRef<TestRun>()
 /** 原报告关联的复测状态，跟随现有项目索引轮询。 */
@@ -632,8 +635,26 @@ function editFromReport(id: string): void {
   else error.value = '当前无法定位报告对应的资产。'
 }
 
+/** 打开需求会话生成的真实用例，已知缺项时进入同一草稿的补齐入口。
+ * @param asset Go 读取的用例。
+ * @param sessionId 返回的需求会话。
+ * @param complete 是否立即补齐。
+ */
+function editRequirementAsset(asset: TestAsset, sessionId: string, complete: boolean): void {
+  requirementReturn.value = { projectId: asset.projectId, sessionId, assetId: asset.id }
+  rememberAsset(asset)
+  edit(asset)
+  if (complete) completeDraft(asset)
+}
+
 /** 从资产列表返回正确页签。 */
 function leaveEditor(): void {
+  const target = requirementReturn.value
+  requirementReturn.value = undefined
+  if (target && editor.value?.id === target.assetId) {
+    go(TestingView.Requirements, target.projectId, target.sessionId)
+    return
+  }
   go(navigationView.value)
 }
 
@@ -730,7 +751,7 @@ function completeDraft(asset: TestAsset): void {
 function openGenerated(asset: TestAsset, memberIndex?: number): void {
   draftOpen.value = false
   const current = snapshot.value.assets.find(({ id }) => id === asset.id)
-  edit(current && current.revision > asset.revision ? current : asset)
+  edit(current && current.revision >= asset.revision ? current : asset)
   flowMemberToChoose.value = memberIndex
 }
 
@@ -822,7 +843,9 @@ async function checkDraftStatus(): Promise<void> {
     if (job.status === TestDraftJobStatus.Saved && job.asset) {
       await refresh()
       if (life.signal.aborted) return
-      const saved = snapshot.value.assets.find(({ id }) => id === job.asset?.id) ?? job.asset
+      const saved = job.asset.reused
+        ? job.asset
+        : (snapshot.value.assets.find(({ id }) => id === job.asset?.id) ?? job.asset)
       draftSessions.value.set(key, { ...current, job, asset: saved, status: DraftStatus.Saved })
     } else {
       draftSessions.value.set(key, {
@@ -910,13 +933,15 @@ async function draft(options: DraftOptions): Promise<void> {
         module: options.module,
         connectionId: options.connectionId,
         page: options.page,
+        useExisting: options.useExisting,
+        fixtureEnvironmentId: options.fixtureEnvironmentId,
         resume: prior ? { id: prior.id, revision: prior.revision } : undefined,
         skipSource: options.skipSource
       },
       life.signal
     )
     if (life.signal.aborted) return
-    rememberAsset(saved)
+    if (!saved.reused) rememberAsset(saved)
     draftSessions.value.set(key, {
       ...attempt,
       job: draftSessions.value.get(key)?.job,
@@ -939,7 +964,9 @@ async function draft(options: DraftOptions): Promise<void> {
     const job = progress.status === 'fulfilled' ? progress.value : draftSessions.value.get(key)?.job
     if (life.signal.aborted) return
     if (job?.status === TestDraftJobStatus.Saved && job.asset) {
-      const saved = snapshot.value.assets.find(({ id }) => id === job.asset?.id) ?? job.asset
+      const saved = job.asset.reused
+        ? job.asset
+        : (snapshot.value.assets.find(({ id }) => id === job.asset?.id) ?? job.asset)
       draftSessions.value.set(key, { ...attempt, job, status: DraftStatus.Saved, asset: saved })
       return
     }
@@ -998,11 +1025,12 @@ function trial(asset: TestAsset, version?: number, yaml?: TestAssetYAMLEdit): Pr
 
 /** 从索引或深链接打开报告。
  * @param id 运行报告 ID。
+ * @param owner 历史聚合返回的所属项目，报告不在索引时使用。
  */
-function showRun(id: string): void {
+function showRun(id: string, owner?: string): void {
   const cached = snapshot.value.runs.find((item) => item.id === id)
   report.value = cached
-  go(TestingView.Report, cached?.start.projectId ?? project.value?.id ?? '', id)
+  go(TestingView.Report, cached?.start.projectId ?? owner ?? project.value?.id ?? '', id)
 }
 
 /** 在任务内发起验收，由服务重新核对相同快照。
@@ -1129,6 +1157,7 @@ function retryCoverage(id: string): Promise<void> {
     class="testing-page"
     :data-desktop-window-layout="desktopWindowLayout || undefined"
     :data-flow-layout="navigationView === TestingView.Flows || undefined"
+    :data-requirement-layout="view === TestingView.Requirements || undefined"
     :data-sidebar-collapsed="(desktopWindowLayout && sidebarCollapsed) || undefined"
   >
     <TestingNavigation
@@ -1144,7 +1173,19 @@ function retryCoverage(id: string): Promise<void> {
       @toggle="sidebarCollapsed = !sidebarCollapsed"
     />
     <main class="testing-main" aria-label="AI 测试工作台" data-testid="testing.workbench">
-      <header class="testing-toolbar">
+      <RequirementChatWorkspace
+        v-if="view === TestingView.Requirements && project"
+        :key="project.id"
+        :project="project"
+        :session-id="location.detailId"
+        :active="active"
+        :tasks="projectTasks"
+        @session="go(TestingView.Requirements, project?.id, $event)"
+        @task="go(TestingView.Task, project?.id, $event)"
+        @asset="editRequirementAsset"
+        @refresh="refresh()"
+      />
+      <header v-if="view !== TestingView.Requirements || !project" class="testing-toolbar">
         <div class="flex min-w-0 items-center gap-2">
           <span
             class="testing-icon"
@@ -1168,6 +1209,7 @@ function retryCoverage(id: string): Promise<void> {
         <SystemUsage class="testing-system-usage" :active="active" />
       </header>
       <div
+        v-if="view !== TestingView.Requirements || !project"
         ref="scroller"
         class="testing-scroll scrollbar-visible scrollbar-slim scrollbar-gutter-stable"
       >
@@ -1300,6 +1342,7 @@ function retryCoverage(id: string): Promise<void> {
           @run="trial"
           @inspect="inspectStep"
           @complete-draft="completeDraft"
+          @source="editFromReport"
           @configure-environment="configure(project)"
         >
           <template #flow-run="{ inputs }">
@@ -1331,7 +1374,13 @@ function retryCoverage(id: string): Promise<void> {
           :error="dialogError"
           @save="saveRule"
         />
-        <RunHistory v-else-if="view === TestingView.History" :runs="projectRuns" @run="showRun" />
+        <RunHistory
+          v-else-if="view === TestingView.History"
+          :runs="projectRuns"
+          :project-id="project?.id ?? ''"
+          :active="active"
+          @run="showRun"
+        />
         <RunReport
           v-else-if="view === TestingView.Report"
           :key="location.detailId"

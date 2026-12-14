@@ -7,14 +7,20 @@ import { computed, nextTick, ref, useId, useTemplateRef, watch } from 'vue'
 import { Layers, X } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import CliCommandMenu from '@/components/business/conversation/CliCommandMenu.vue'
+import ConversationActionsMenu from '@/components/business/conversation/ConversationActionsMenu.vue'
+import {
+  attachmentAction,
+  ConversationActionId,
+  type ConversationAction
+} from '@/components/business/conversation/conversation-actions'
+import ConversationFileCard from '@/components/business/conversation/ConversationFileCard.vue'
+import ConversationFileIcon from '@/components/business/conversation/ConversationFileIcon.vue'
+import WorkspaceFilePicker from '@/components/business/conversation/WorkspaceFilePicker.vue'
+import { workspaceAttachment, type WorkspaceFileScope } from '@/services/workspace-files'
+import ConversationComposer from '@/components/business/conversation/ConversationComposer.vue'
+import ConversationTextInput from '@/components/business/conversation/ConversationTextInput.vue'
 import type { NativeCommand, NativeCommandConnection } from '@/services/native-conversation'
 import type { CliSkillScope } from '@/services/cli-skills'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger
-} from '@/components/ui/dropdown-menu'
 import {
   Attachment,
   AttachmentAction,
@@ -24,7 +30,7 @@ import {
   AttachmentMedia,
   AttachmentTitle
 } from '@/components/ui/attachment'
-import { InputGroup, InputGroupAddon, InputGroupTextarea } from '@/components/ui/input-group'
+import { InputGroupAddon } from '@/components/ui/input-group'
 import { ChatAudience } from '@/services/chat'
 import { botImageByteLimit, isImageFile } from '@/services/bot-images'
 import { ImageDraftState, type BotImageDraft } from '../../composables/useBotImageDrafts'
@@ -62,6 +68,8 @@ const props = defineProps<{
   /** 当前明确回复者公布的 CLI 命令。 */ commands?: readonly NativeCommand[]
   /** 当前明确回复者使用的连接，未选择回复者时不显示命令入口。 */ commandConnection?: NativeCommandConnection
   /** Skill 所属会话、回复者及独立工作区的已登记身份。 */ skillScope?: CliSkillScope
+  /** 当前文件查询使用的会话与工作区身份。 */ fileScope: WorkspaceFileScope
+  /** 工作区或已保存的会话设置变化时更新。 */ fileContext?: string
   /** 当前 Bot 是否在前台，可见时接受输入框补全。 */ active: boolean
 }>()
 /** 抛出由用户明确触发的输入区操作。 */
@@ -80,8 +88,14 @@ const emit = defineEmits<{
 }>()
 /** 输入和成员选择共同归属的表单元素。 */
 const form = useTemplateRef('form')
+/** 正文输入提供聚焦能力，原生范围操作仍在表单内。 */
+const messageInput = useTemplateRef('messageInput')
 /** 只在用户选择附加文件时打开的浏览器文件选择器。 */
 const fileInput = useTemplateRef('fileInput')
+/** 协调系统选择和项目文件搜索。 */
+const workspacePicker = useTemplateRef('workspacePicker')
+/** 取消附件选择时的加号入口。 */
+const workspaceActions = useTemplateRef('workspaceActions')
 /** 最近一次文件选择失败提示，无错误时为空。 */
 const attachmentError = ref('')
 
@@ -105,24 +119,29 @@ function imageAttachmentState(
 
 /** 收集用户选择的文件，校验总字节数后交由父级在发送时解码。
  * @param event 浏览器文件输入的 change 事件。
+ * @returns 校验及焦点恢复结束。
  */
-function addAttachments(event: Event): void {
+async function addAttachments(event: Event): Promise<void> {
   if (!(event.target instanceof HTMLInputElement)) return
-  addFiles(Array.from(event.target.files ?? []))
+  const accepted = addFiles(Array.from(event.target.files ?? []))
   event.target.value = ''
+  if (accepted) await workspacePicker.value?.finishBrowse()
+  else await workspacePicker.value?.cancelBrowse()
 }
 
 /** 从文件选择器、粘贴或拖拽接收用户提供的附件。
  * @param incoming 本次需要追加的文件。
+ * @param replace 重新选择时要替换的旧项目文件。
+ * @returns 文件是否已保存到草稿。
  */
-function addFiles(incoming: readonly File[]): void {
-  if (!canEdit.value || props.groupSource || !incoming.length) return
-  const files = [...attachments.value, ...incoming]
+function addFiles(incoming: readonly File[], replace?: File): boolean {
+  if (!canEdit.value || props.groupSource || !incoming.length) return false
+  const files = [...attachments.value.filter((file) => file !== replace), ...incoming]
   const images = files.filter(isImageFile)
   const texts = files.filter((file) => !isImageFile(file))
   if (images.length > 3 || images.some((file) => !file.size || file.size > botImageByteLimit)) {
     attachmentError.value = '每轮最多附加 3 张图片，每张最多 2 MB。'
-    return
+    return false
   }
   if (
     texts.length > 6 ||
@@ -130,10 +149,11 @@ function addFiles(incoming: readonly File[]): void {
     texts.reduce((bytes, file) => bytes + file.size, 0) > 80_000
   ) {
     attachmentError.value = '每轮最多附加 6 个非空文本文件，合计不超过 80 KB。'
-    return
+    return false
   }
   attachmentError.value = ''
   attachments.value = files
+  return true
 }
 
 /** 粘贴图片时追加到本轮草稿，普通文本继续交给浏览器。
@@ -157,7 +177,7 @@ function dropFiles(event: DragEvent): void {
 
 /** 在父区块切换到新会话后，聚焦已挂载的正文输入。 */
 function focusInput(): void {
-  form.value?.querySelector('textarea')?.focus()
+  messageInput.value?.focus()
 }
 
 /** 将候选插入当前选区并保留 @ 标签，浮层关闭时恢复原光标。
@@ -231,8 +251,75 @@ const candidates = computed<MentionOption[]>(() => {
   }
   return options
 })
+/** 只有正文中匹配 @file 的临时片段才展示附件候选。按钮打开的列表用于选成员。 */
+const showFileOption = computed(() => {
+  const range = mention.value
+  if (!range || props.groupSource) return false
+  const keyword = range.query.normalize('NFKC').toLowerCase()
+  return 'file'.startsWith(keyword) || /^file\s/.test(keyword)
+})
+/** 当前 @ 菜单的文件入口索引。 */
+const fileOptionIndex = computed(() => candidates.value.length)
 /** 是否允许编辑及选择成员。 */
 const canEdit = computed(() => !props.disabled && !props.busy)
+/** 工具栏与斜杠列表按当前会话暴露同一批工作台操作。 */
+const actions = computed<ConversationAction[]>(() => {
+  const items: ConversationAction[] = [
+    attachmentAction((range) =>
+      workspacePicker.value?.openSearch(
+        '',
+        range,
+        range ? undefined : () => workspaceActions.value?.focus()
+      )
+    ),
+    {
+      id: ConversationActionId.Worktree,
+      label: props.worktree ? '新建另一工作区' : '在独立工作区执行',
+      description: '用独立检出处理当前任务',
+      commandMenu: true,
+      submenu: true,
+      select: () => emit('worktree')
+    },
+    {
+      id: ConversationActionId.ExistingWorktree,
+      label: '使用已有独立工作区',
+      submenu: true,
+      select: () => emit('existingWorktree')
+    }
+  ]
+  if (props.worktree)
+    items.push({
+      id: ConversationActionId.ContinueWorktree,
+      label: '继续当前工作区',
+      select: focusInput
+    })
+  if (!props.members)
+    items.push(
+      {
+        id: ConversationActionId.FinishTask,
+        label: '做到完成',
+        description: '要求 Bot 完成当前任务',
+        commandMenu: true,
+        select: () => {
+          resultRequested.value = true
+        }
+      },
+      {
+        id: ConversationActionId.Teach,
+        label: '教它一项任务',
+        submenu: true,
+        select: () => emit('teach')
+      }
+    )
+  return items
+})
+// 完整 @file 可以直接取得附件焦点；群成员菜单与附件面板只显示其中一个。
+watch(
+  () => workspacePicker.value?.open,
+  (visible) => {
+    if (visible) closePicker()
+  }
+)
 /** 输入提示反映当前可处理的授权、结果或消息。 */
 const placeholder = computed(() => {
   if (props.waitingPermission) return '等待你处理上方请求，或停止当前执行'
@@ -244,6 +331,7 @@ const canSend = computed(
   () =>
     canEdit.value &&
     !pickerOpen.value &&
+    !workspacePicker.value?.open &&
     attachments.value.every(
       (file) => !isImageFile(file) || props.imageDrafts.get(file)?.state === ImageDraftState.Ready
     ) &&
@@ -266,6 +354,7 @@ function togglePicker(): void {
     closePicker()
     return
   }
+  workspacePicker.value?.dismiss()
   mention.value = null
   highlighted.value = 0
   pickerOpen.value = true
@@ -284,10 +373,15 @@ function openMemberPicker(): void {
 function trackMention(event: Event): void {
   if (
     !props.members ||
+    workspacePicker.value?.open ||
     !(event.target instanceof HTMLTextAreaElement) ||
     (event instanceof InputEvent && event.isComposing)
   )
     return
+  if (event instanceof InputEvent && event.inputType.startsWith('insertFrom')) {
+    closePicker()
+    return
+  }
   const end = event.target.selectionStart
   const before = event.target.value.slice(0, end)
   const match = /[@＠]([^@＠\n]{0,40})$/.exec(before)
@@ -317,6 +411,16 @@ async function chooseOption(option: MentionOption): Promise<void> {
   if (range) textarea?.setSelectionRange(range.start, range.start)
 }
 
+/** 从正文 @ 补全进入附件面板，保留原受众；临时片段已关闭时结束操作。
+ * @returns 项目文件搜索获得焦点后完成。
+ */
+async function chooseFileMention(): Promise<void> {
+  const range = mention.value
+  if (!range) return
+  closePicker()
+  await workspacePicker.value?.openMention(range)
+}
+
 /** 移除指定成员，同时保留其他成员的顺序和输入正文。
  * @param id 被移除的成员身份。
  */
@@ -329,7 +433,7 @@ function removeMember(id: string): void {
  * @param offset 移动方向，向上为 -1，向下为 1。
  */
 function moveOption(event: KeyboardEvent, offset: number): void {
-  const count = candidates.value.length
+  const count = candidates.value.length + Number(showFileOption.value)
   if (!pickerOpen.value || !count || event.isComposing) return
   event.preventDefault()
   highlighted.value = (highlighted.value + offset + count) % count
@@ -349,16 +453,14 @@ function submit(): void {
   if (canSend.value) emit('send')
 }
 
-/** Enter 优先确认高亮的群成员，其次发送；Shift+Enter 保留换行。
- * @param event 文本输入内的键盘事件。
+/** 输入框请求提交时优先确认高亮的群成员，其次发送。
  * @returns 选择或提交处理结束。
  */
-async function onEnter(event: KeyboardEvent): Promise<void> {
-  if (event.isComposing || event.keyCode === 229 || event.shiftKey) return
-  event.preventDefault()
+async function submitFromInput(): Promise<void> {
   if (pickerOpen.value) {
     const option = candidates.value[highlighted.value]
     if (option) await chooseOption(option)
+    else if (showFileOption.value) await chooseFileMention()
     return
   }
   submit()
@@ -374,31 +476,6 @@ async function onEnter(event: KeyboardEvent): Promise<void> {
     @focusout="leaveComposer"
     @keydown.esc="closePicker"
   >
-    <div
-      v-if="pickerOpen"
-      :id="listId"
-      role="listbox"
-      aria-label="选择 @ 成员"
-      class="bot-member-picker"
-    >
-      <Button
-        v-for="(option, index) in candidates"
-        :id="listId + '-' + index"
-        :key="option.member?.id ?? ChatAudience.All"
-        type="button"
-        role="option"
-        :aria-selected="index === highlighted"
-        variant="ghost"
-        class="w-full justify-start gap-2 aria-selected:bg-accent"
-        @click="chooseOption(option)"
-      >
-        <BotAvatar v-if="option.member" :kind="option.member.avatar" :size="24" />
-        <span class="truncate">{{ option.member?.name ?? allLabel }}</span>
-      </Button>
-      <p v-if="!candidates.length" class="px-2 py-1 text-sm text-muted-foreground">
-        没有匹配的未选成员
-      </p>
-    </div>
     <input
       ref="fileInput"
       type="file"
@@ -406,10 +483,72 @@ async function onEnter(event: KeyboardEvent): Promise<void> {
       accept="image/png,image/jpeg,image/gif,text/*,.md,.json,.yaml,.yml,.csv,.ts,.go,.py"
       hidden
       @change="addAttachments"
+      @cancel="workspacePicker?.cancelBrowse()"
     />
-    <InputGroup
-      class="bot-composer-surface gap-1 rounded-xl border-border bg-muted p-2 shadow-none dark:bg-muted"
-    >
+    <ConversationComposer class="bot-composer-surface">
+      <div
+        v-if="pickerOpen"
+        :id="listId"
+        role="listbox"
+        aria-label="选择 @ 成员"
+        class="bot-member-picker"
+      >
+        <div
+          class="flex h-[37px] shrink-0 items-center gap-2 border-b border-border px-3 text-[13px] font-medium"
+        >
+          <ConversationFileIcon name="members" class="text-muted-foreground" />提及群成员
+        </div>
+        <div class="min-h-0 overflow-y-auto px-2 py-1">
+          <Button
+            v-for="(option, index) in candidates"
+            :id="listId + '-' + index"
+            :key="option.member?.id ?? ChatAudience.All"
+            type="button"
+            role="option"
+            :aria-selected="index === highlighted"
+            variant="ghost"
+            class="h-9 w-full justify-start gap-2 text-[13px] aria-selected:bg-hover"
+            @mousedown.prevent
+            @pointermove="highlighted = index"
+            @click="chooseOption(option)"
+          >
+            <BotAvatar v-if="option.member" :kind="option.member.avatar" :size="24" />
+            <span class="min-w-0 flex-1 truncate text-left">{{
+              option.member?.name ?? allLabel
+            }}</span>
+            <span
+              v-if="option.member"
+              aria-hidden="true"
+              class="shrink-0 text-[11px] text-muted-foreground"
+              >群成员</span
+            >
+          </Button>
+          <p v-if="!candidates.length" class="px-2 py-1 text-sm text-muted-foreground">
+            没有匹配的未选成员
+          </p>
+        </div>
+        <div v-if="showFileOption" class="shrink-0 border-t border-border p-2">
+          <Button
+            :id="listId + '-' + fileOptionIndex"
+            type="button"
+            role="option"
+            variant="ghost"
+            :aria-selected="fileOptionIndex === highlighted"
+            class="h-[39px] w-full justify-start gap-2 text-[13px] aria-selected:bg-accent"
+            @mousedown.prevent
+            @pointermove="highlighted = fileOptionIndex"
+            @click="chooseFileMention"
+          >
+            <ConversationFileIcon name="reference" class="text-primary" />
+            附件
+            <kbd
+              class="rounded-md border border-border bg-muted px-1.5 text-[11px] text-muted-foreground"
+              >@file</kbd
+            >
+            <ConversationFileIcon name="next" class="ml-auto text-muted-foreground" />
+          </Button>
+        </div>
+      </div>
       <div v-if="quote" class="flex min-w-0 items-start gap-1">
         <BotMessageSourceBar
           :source="quote"
@@ -442,44 +581,60 @@ async function onEnter(event: KeyboardEvent): Promise<void> {
           ><X class="size-4"
         /></Button>
       </div>
-      <CliCommandMenu
+      <WorkspaceFilePicker
+        ref="workspacePicker"
         v-model="draft"
-        :connection="commandConnection"
-        :commands="commands"
-        :skill-scope="skillScope"
-        :active="active"
-        :disabled="!canEdit || !!groupSource || pickerOpen"
-        v-slot="{ controls, activeOption }"
+        :scope="fileScope"
+        :context="fileContext"
+        :files="attachments"
+        :accept="(file, replace) => addFiles([file], replace)"
+        :disabled="!active || !canEdit || !!groupSource"
+        v-slot="{ open, controls: fileControls, activeOption: fileOption }"
+        @browse="fileInput?.click()"
       >
-        <InputGroupTextarea
-          class="min-h-6 px-0 text-xs leading-5"
+        <CliCommandMenu
           v-model="draft"
-          aria-label="消息内容"
-          aria-autocomplete="list"
-          :placeholder="placeholder"
-          rows="1"
-          :maxlength="20000"
-          :disabled="disabled || busy"
-          :readonly="!!groupSource"
-          :aria-controls="pickerOpen ? listId : controls"
-          :aria-activedescendant="
-            pickerOpen && candidates[highlighted] ? listId + '-' + highlighted : activeOption
-          "
-          @input="trackMention"
-          @compositionend="trackMention"
-          @keydown.down="moveOption($event, 1)"
-          @keydown.up="moveOption($event, -1)"
-          @keydown.enter="onEnter"
-          @paste="pasteImages"
-          @dragover="dropFiles"
-          @drop="dropFiles"
-        />
-      </CliCommandMenu>
+          :connection="commandConnection"
+          :commands="commands"
+          :actions="actions"
+          :skill-scope="skillScope"
+          :active="active"
+          :disabled="!canEdit || !!groupSource || pickerOpen || open"
+          v-slot="{ controls, activeOption }"
+        >
+          <ConversationTextInput
+            ref="messageInput"
+            class="min-h-6 px-0 text-[13px] leading-5"
+            v-model="draft"
+            aria-label="消息内容"
+            aria-autocomplete="list"
+            :placeholder="placeholder"
+            rows="1"
+            :maxlength="20000"
+            :disabled="disabled || busy"
+            :readonly="!!groupSource"
+            :aria-controls="fileControls ?? (pickerOpen ? listId : controls)"
+            :aria-activedescendant="
+              fileOption ?? (pickerOpen ? listId + '-' + highlighted : activeOption)
+            "
+            @input="trackMention"
+            @compositionend="trackMention"
+            @keydown.down="moveOption($event, 1)"
+            @keydown.up="moveOption($event, -1)"
+            @send="submitFromInput"
+            @paste="pasteImages"
+            @dragover="dropFiles"
+            @drop="dropFiles"
+          />
+        </CliCommandMenu>
+      </WorkspaceFilePicker>
       <p v-if="attachmentError" role="alert" class="text-xs text-danger">{{ attachmentError }}</p>
       <div v-if="attachments.length || resultRequested" class="flex flex-wrap gap-1">
         <template v-for="(file, index) in attachments" :key="imageDrafts.get(file)?.id ?? index">
           <Attachment
-            v-if="isImageFile(file)"
+            v-if="isImageFile(file) && !workspaceAttachment(file)?.issue"
+            :id="workspaceAttachment(file)?.cardId"
+            :tabindex="workspaceAttachment(file) ? -1 : undefined"
             size="xs"
             :state="imageAttachmentState(file)"
             class="min-w-0 flex-nowrap bg-surface"
@@ -509,6 +664,12 @@ async function onEnter(event: KeyboardEvent): Promise<void> {
               >
                 {{ imageDrafts.get(file)?.error }}
               </AttachmentDescription>
+              <AttachmentDescription
+                v-else-if="workspaceAttachment(file)"
+                :title="workspaceAttachment(file)?.path"
+                class="truncate text-[11px]"
+                >{{ workspaceAttachment(file)?.path }}</AttachmentDescription
+              >
             </AttachmentContent>
             <AttachmentActions>
               <AttachmentAction
@@ -529,24 +690,16 @@ async function onEnter(event: KeyboardEvent): Promise<void> {
               </AttachmentAction>
             </AttachmentActions>
           </Attachment>
-          <Attachment v-else class="min-w-0 border-0 bg-transparent">
-            <AttachmentAction
-              variant="secondary"
-              size="sm"
-              class="max-w-full"
-              :disabled="!canEdit"
-              :aria-label="'移除附件 ' + file.name"
-              @click="
-                attachments = attachments.filter((_, position) => position !== index);
-                attachmentError = ''
-              "
-            >
-              <BotIcon name="paperclip" :size="14" /><AttachmentTitle>{{
-                file.name
-              }}</AttachmentTitle
-              >×
-            </AttachmentAction>
-          </Attachment>
+          <ConversationFileCard
+            v-else
+            :file="file"
+            :disabled="!canEdit"
+            @remove="
+              attachments = attachments.filter((_, position) => position !== index);
+              attachmentError = ''
+            "
+            @reselect="workspacePicker?.openSearch($event)"
+          />
         </template>
         <Button
           v-if="resultRequested"
@@ -561,50 +714,11 @@ async function onEnter(event: KeyboardEvent): Promise<void> {
       </div>
       <InputGroupAddon align="block-end" class="justify-between gap-3 p-0">
         <div class="flex min-w-0 flex-wrap items-center gap-1">
-          <DropdownMenu>
-            <DropdownMenuTrigger as-child>
-              <Button
-                type="button"
-                aria-label="输入功能"
-                variant="secondary"
-                size="icon-sm"
-                class="rounded-full bg-hover"
-                :disabled="!canEdit || !!groupSource"
-              >
-                <BotIcon name="input-plus" :size="16" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent
-              side="top"
-              align="center"
-              :side-offset="18"
-              class="bot-menu w-[232px] rounded-xl p-2"
-            >
-              <DropdownMenuItem class="bot-menu-item" @select="fileInput?.click()"
-                ><BotIcon name="paperclip" :size="16" />附加文件</DropdownMenuItem
-              >
-              <DropdownMenuItem class="bot-menu-item" @select="emit('worktree')"
-                ><Layers class="size-4" />{{
-                  worktree ? '新建另一工作区' : '在独立工作区执行'
-                }}</DropdownMenuItem
-              >
-              <DropdownMenuItem v-if="worktree" class="bot-menu-item" @select="focusInput"
-                ><Layers class="size-4" />继续当前工作区</DropdownMenuItem
-              >
-              <DropdownMenuItem class="bot-menu-item" @select="emit('existingWorktree')"
-                ><Layers class="size-4" />使用已有独立工作区</DropdownMenuItem
-              >
-              <DropdownMenuItem
-                v-if="!members"
-                class="bot-menu-item"
-                @select="resultRequested = true"
-                ><BotIcon name="target" :size="16" />做到完成</DropdownMenuItem
-              >
-              <DropdownMenuItem v-if="!members" class="bot-menu-item" @select="emit('teach')"
-                ><BotIcon name="teach" :size="16" />教它一项任务</DropdownMenuItem
-              >
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <ConversationActionsMenu
+            ref="workspaceActions"
+            :actions="actions"
+            :disabled="!canEdit || !!groupSource"
+          />
           <span
             v-if="worktree"
             class="inline-flex items-center gap-1 rounded-[5px] bg-surface px-2 py-1 text-[11px] text-muted-foreground"
@@ -689,14 +803,14 @@ async function onEnter(event: KeyboardEvent): Promise<void> {
             size="sm"
             type="submit"
             :disabled="!canSend"
-            class="rounded-md"
+            class="rounded-md disabled:bg-hover disabled:text-muted-foreground disabled:opacity-100"
             aria-label="发送消息"
           >
-            <BotIcon name="action-send" :size="16" />发送
+            <ConversationFileIcon name="send" />发送
           </Button>
         </div>
       </InputGroupAddon>
-    </InputGroup>
+    </ConversationComposer>
     <p class="flex justify-between gap-2 text-[11px] leading-[18px] text-dim">
       <span>Enter 发送 · Shift+Enter 换行</span
       ><span class="hidden sm:inline">草稿仅属于当前会话</span>
@@ -713,18 +827,19 @@ async function onEnter(event: KeyboardEvent): Promise<void> {
   gap: 8px;
   margin-block: 10px 24px;
 }
-.bot-composer-surface {
-  align-items: stretch;
+.bot-composer-surface:has(.bot-member-picker) {
+  border-color: var(--primary);
+  box-shadow: none;
 }
 .bot-member-picker {
   position: absolute;
   z-index: 10;
-  bottom: calc(100% + 6px);
-  left: 0;
-  width: min(280px, 100%);
-  max-height: min(240px, 36vh);
-  overflow: auto;
-  padding: 4px;
+  bottom: calc(100% + 8px);
+  inset-inline: -1px;
+  display: flex;
+  flex-direction: column;
+  max-height: min(300px, 54dvh);
+  overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 12px;
   color: var(--popover-foreground);

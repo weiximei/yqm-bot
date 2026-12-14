@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** Bot 单聊与 Agent 聊天共用的模型切换器。连接、当前选项及跨连接动作由调用方提供，
+/** Bot、Agent 与需求对话共用的模型切换器。连接、当前选项及跨连接动作由调用方提供，
  * 读取工作台预读的模型和档位目录，跨对话复用。无公开方法和插槽。
  * @example
  * import ModelSwitcher from '@/components/business/conversation/ModelSwitcher.vue'

@@ -18,6 +18,7 @@ const (
 	CaseDraftTarget   CaseDraftField = "target"        // 操作缺少当前策略使用的定位值。
 	CaseDraftExpected CaseDraftField = "expected_text" // 文本断言缺少预期。
 	CaseDraftOutput   CaseDraftField = "output"        // 读取步骤缺少输出名。
+	CaseDraftFixture  CaseDraftField = "fixture"       // 上传缺少项目夹具名。
 )
 
 // CaseDraftGap 定位当前修订的一项待补信息。
@@ -61,6 +62,9 @@ func caseDraftGaps(d Definition, requireExpected bool) []CaseDraftGap {
 		if st.Action == Read && !identifier.MatchString(st.Output) {
 			gaps = append(gaps, CaseDraftGap{number, CaseDraftOutput})
 		}
+		if st.Action == Upload && st.Value == "" {
+			gaps = append(gaps, CaseDraftGap{number, CaseDraftFixture})
+		}
 	}
 	return gaps
 }
@@ -76,8 +80,13 @@ func caseAssetGaps(asset Asset) []CaseDraftGap {
 // draftCase 生成新用例，或仅在同一修订下应用本轮用户明确补填的缺项。
 func (s *Service) draftCase(ctx context.Context, request CaseDraftRequest, progress draftProgress) (Asset, error) {
 	project, goal, connection := request.ProjectID, request.Goal, request.ConnectionID
-	source := draftContext{DraftReferences: request.DraftReferences, progress: progress}
+	source := draftContext{DraftReferences: request.DraftReferences, progress: progress, automatic: true}
 	if request.Resume == nil {
+		if request.UseExisting == nil || *request.UseExisting {
+			if asset, err := s.exactDraftCase(ctx, project, goal, request.Module); err != nil || asset.ID != "" {
+				return asset, err
+			}
+		}
 		asset, err := s.propose(ctx, project, goal, request.Module, connection, source)
 		if err != nil {
 			return Asset{}, err
@@ -110,7 +119,7 @@ func (s *Service) draftCase(ctx context.Context, request CaseDraftRequest, progr
 		if len(proposal.Draft.Steps) == 0 {
 			return Asset{}, invalid("还无法生成步骤，请补充明确的页面、操作目标和预期结果")
 		}
-		prior.Draft.Steps = proposal.Draft.Steps
+		prior.Draft.Steps, prior.Draft.DataSources = proposal.Draft.Steps, proposal.Draft.DataSources
 	} else if err := s.completeCaseFields(ctx, &prior.Draft, answers, connection, progress); err != nil {
 		return Asset{}, err
 	}
@@ -181,7 +190,7 @@ func (s *Service) completeCaseFields(ctx context.Context, draft *Definition, ans
 	var proposed struct {
 		Updates []CaseDraftAnswer `json:"updates"` // 仅包含本轮允许的补填项。
 	}
-	if err := s.requestDraftJSON(ctx, connection, prompt, "单用例待补项："+string(payload), &proposed, progress); err != nil {
+	if err := s.requestDraftJSON(ctx, connection, nil, prompt, "单用例待补项："+string(payload), &proposed, progress); err != nil {
 		return err
 	}
 	if len(proposed.Updates) == 0 || len(proposed.Updates) > len(allowed) {
@@ -210,6 +219,11 @@ func (s *Service) completeCaseFields(ctx context.Context, draft *Definition, ans
 				return invalid("请填写合法的输出变量名")
 			}
 			step.Output = update.Value
+		case CaseDraftFixture:
+			if !fixtureName.MatchString(update.Value) {
+				return invalid("请填写项目 fixtures 下的固定文件名")
+			}
+			step.Value = update.Value
 		}
 	}
 	return validateDraft(Case, *draft, false)

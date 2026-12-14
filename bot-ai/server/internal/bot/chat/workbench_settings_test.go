@@ -53,7 +53,7 @@ func TestAIConnectionPolicyControlsFutureTurns(t *testing.T) {
 	if err := chat.Send(ctx, botID, TurnInput{ID: uuid.NewString(), Text: "重新启用后的消息"}, discardChatEvent); err != nil {
 		t.Fatal(err)
 	}
-	if !validModelID(ai.ModeACP, "custom-model[1m]") || validModelID(ai.ModeACP, "bad\nmodel") || validModelID(ai.ModeHTTP, "custom-model[1m]") {
+	if !ai.ValidModelID(ai.ModeACP, "custom-model[1m]") || ai.ValidModelID(ai.ModeACP, "bad\nmodel") || ai.ValidModelID(ai.ModeHTTP, "custom-model[1m]") {
 		t.Fatal("模型 ID 校验未区分 ACP 目录与兼容 HTTP")
 	}
 }

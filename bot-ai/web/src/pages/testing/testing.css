@@ -1,7 +1,7 @@
 /* Figma 页 08 的工作台布局。全局主题及控件密度来自根节点。 */
 .testing-page {
   --testing-main-start: 28px;
-  --testing-main-end: calc(24px + var(--workspace-navigation-clearance, 56px));
+  --testing-main-end: 24px;
   display: grid;
   grid-template-columns: 260px minmax(0, 1fr);
   min-height: 0;
@@ -145,7 +145,7 @@
   --app-region: no-drag;
   flex: none;
 }
-:where([data-dock='compact']) .testing-page[data-desktop-window-layout] .testing-system-usage {
+:where([data-compact-navigation]) .testing-page[data-desktop-window-layout] .testing-system-usage {
   display: none;
 }
 .testing-nav-button {
@@ -189,6 +189,14 @@
   padding-inline-start: var(--testing-main-start);
   padding-inline-end: var(--testing-main-end);
 }
+.testing-page[data-requirement-layout] .testing-main {
+  padding-inline: 0;
+}
+@media (min-width: 1051px) {
+  .testing-page[data-requirement-layout]:not([data-desktop-window-layout]) {
+    grid-template-columns: 244px minmax(0, 1fr);
+  }
+}
 .testing-toolbar {
   min-height: 52px;
   display: flex;
@@ -201,7 +209,7 @@
 .testing-scroll {
   min-height: 0;
   overflow: auto;
-  /* 滚动条延伸到视口右缘，正文在滚动区内继续为悬浮导航留位。 */
+  /* 滚动条贴视口右缘，内部保留页面自身的内容间距。 */
   margin-inline-end: calc(-1 * var(--testing-main-end));
   padding-inline-end: var(--testing-main-end);
   padding-bottom: 20px;

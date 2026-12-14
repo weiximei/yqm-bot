@@ -265,7 +265,9 @@ test('正式会话按完整快照替换命令，保留各会话目录并同步�
   await expect(chat.getByText('CLI 会话已开始。', { exact: true })).toBeVisible()
   await expect(botInput).toBeEditable()
   await botInput.press('/')
-  await expect(botCommands.getByRole('option')).toHaveCount(66)
+  await expect(
+    botCommands.getByRole('group', { name: 'CLI 原生命令 · 当前连接' }).getByRole('option')
+  ).toHaveCount(66)
   await expect(botCommands.getByRole('option', { name: '/status 项目参数 当前状态' })).toBeVisible()
   await expect(botCommands.getByRole('option', { name: '/obsolete' })).toHaveCount(0)
   await botInput.fill('/project-f')
@@ -275,7 +277,9 @@ test('正式会话按完整快照替换命令，保留各会话目录并同步�
   await page.getByRole('button', { name: '共享目录 Bot', exact: true }).click()
   await expect(botInput).toBeEditable()
   await botInput.press('/')
-  await expect(botCommands.getByRole('option')).toHaveCount(66)
+  await expect(
+    botCommands.getByRole('group', { name: 'CLI 原生命令 · 当前连接' }).getByRole('option')
+  ).toHaveCount(66)
   await botInput.fill('')
 
   await navigation.getByRole('button', { name: 'Agent 工作台', exact: true }).click()
@@ -284,7 +288,9 @@ test('正式会话按完整快照替换命令，保留各会话目录并同步�
   const agentCommands = agent.getByRole('listbox', { name: 'CLI 命令' })
   await expect(agentInput).toBeEditable()
   await agentInput.press('/')
-  await expect(agentCommands.getByRole('option')).toHaveCount(66)
+  await expect(
+    agentCommands.getByRole('group', { name: 'CLI 原生命令 · 当前连接' }).getByRole('option')
+  ).toHaveCount(66)
   await writeFile(marker + '.commands', '[]')
   await agentInput.fill('开始 CLI 会话')
   await agent.getByRole('button', { name: '发送', exact: true }).click()
@@ -292,18 +298,24 @@ test('正式会话按完整快照替换命令，保留各会话目录并同步�
   await expect(agentInput).toBeEditable()
   await agentInput.press('/')
   await expect(agent.getByText('当前连接暂未公布 CLI 命令', { exact: true })).toBeVisible()
-  await expect(agentCommands.getByRole('option')).toHaveCount(0)
+  await expect(
+    agentCommands.getByRole('group', { name: 'CLI 原生命令 · 当前连接' }).getByRole('option')
+  ).toHaveCount(0)
 
   await navigation.getByRole('button', { name: 'Bot', exact: true }).click()
   await page.getByRole('button', { name: '共享目录 Bot', exact: true }).click()
   await expect(botInput).toBeEditable()
   await botInput.press('/')
   await expect(chat.getByText('当前连接暂未公布 CLI 命令', { exact: true })).toBeVisible()
-  await expect(botCommands.getByRole('option')).toHaveCount(0)
+  await expect(
+    botCommands.getByRole('group', { name: 'CLI 原生命令 · 当前连接' }).getByRole('option')
+  ).toHaveCount(0)
   await page.getByRole('button', { name: '动态命令 Bot', exact: true }).click()
   await expect(botInput).toBeEditable()
   await botInput.press('/')
-  await expect(botCommands.getByRole('option')).toHaveCount(66)
+  await expect(
+    botCommands.getByRole('group', { name: 'CLI 原生命令 · 当前连接' }).getByRole('option')
+  ).toHaveCount(66)
   expect(reads).toBe(1)
 })
 
@@ -334,9 +346,13 @@ test('Bot 和 Agent 预读并原样提交 CLI 公布的 Unicode、命名空间�
   const botCommands = bot.getByRole('listbox', { name: 'CLI 命令' })
   await expect(botInput).toBeEditable()
   await botInput.press('/')
-  await expect(botCommands.getByRole('option')).toHaveCount(2)
+  await expect(
+    botCommands.getByRole('group', { name: 'CLI 原生命令 · 当前连接' }).getByRole('option')
+  ).toHaveCount(2)
   await botInput.fill('/项目/')
-  await expect(botCommands.getByRole('option')).toHaveCount(1)
+  await expect(
+    botCommands.getByRole('group', { name: 'CLI 原生命令 · 当前连接' }).getByRole('option')
+  ).toHaveCount(1)
   await botCommands.getByRole('option', { name: /发布项目/ }).click()
   await expect(botInput).toHaveValue('/' + projectCommand)
   await botInput.press('End')
@@ -350,7 +366,9 @@ test('Bot 和 Agent 预读并原样提交 CLI 公布的 Unicode、命名空间�
   await expect(agentInput).toBeEditable()
   await agentInput.press('/')
   const agentCommands = agent.getByRole('listbox', { name: 'CLI 命令' })
-  await expect(agentCommands.getByRole('option')).toHaveCount(2)
+  await expect(
+    agentCommands.getByRole('group', { name: 'CLI 原生命令 · 当前连接' }).getByRole('option')
+  ).toHaveCount(2)
   await agentCommands.getByRole('option', { name: /检查全部发布参数/ }).click()
   await expect(agentInput).toHaveValue('/' + longCommand)
   await agent.getByRole('button', { name: '发送', exact: true }).click()

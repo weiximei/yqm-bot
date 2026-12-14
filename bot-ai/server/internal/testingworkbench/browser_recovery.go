@@ -81,17 +81,28 @@ func (s *Service) StartBrowserRecovery(ctx context.Context, id string, input Bro
 	progress := BrowserRecovery{ID: newID(), Action: input.Action, Phase: BrowserRecoveryWaiting, Selection: selection, Mode: mode,
 		Confirm: run.Business != BusinessNotStarted || len(run.Results) != 0 || mode != run.Start.BrowserMode ||
 			input.Action == BrowserRecoveryInstall && (original == BrowserChrome || original == BrowserEdge)}
+	var job *browserEnvironmentJob
+	if input.Action == BrowserRecoveryInstall {
+		job = s.activeChromiumInstall()
+		if job == nil {
+			job = newBrowserEnvironmentJob(BrowserRecoveryInstall)
+		}
+		progress.TaskID, progress.Phase = job.progress.ID, job.progress.Phase
+	}
 	run.Recovery = &progress
 	if err := s.repo.save(ctx, runDoc, id, run); err != nil {
 		return BrowserRecovery{}, err
 	}
 	s.recoveringBrowser = true
-	s.workers.Go(func() { s.performBrowserRecovery(id, progress, maintainer) })
+	if job != nil && s.browserEnvironment != job {
+		s.launchBrowserEnvironment(job, maintainer)
+	}
+	s.workers.Go(func() { s.performBrowserRecovery(id, progress, maintainer, job) })
 	return progress, nil
 }
 
 // performBrowserRecovery 保存实际安装阶段，再启动空白页检测并发布唯一终态。
-func (s *Service) performBrowserRecovery(id string, progress BrowserRecovery, maintainer browserMaintainer) {
+func (s *Service) performBrowserRecovery(id string, progress BrowserRecovery, maintainer browserMaintainer, job *browserEnvironmentJob) {
 	defer func() {
 		s.mu.Lock()
 		s.recoveringBrowser = false
@@ -99,25 +110,52 @@ func (s *Service) performBrowserRecovery(id string, progress BrowserRecovery, ma
 	}()
 	ctx, cancel := context.WithTimeout(s.lifetime, 8*time.Minute)
 	defer cancel()
-	var err error
-	if progress.Action == BrowserRecoveryInstall {
-		err = maintainer.InstallChromium(ctx, func() {
-			progress.Phase = BrowserRecoveryInstalling
+	if job != nil {
+		select {
+		case <-job.started:
+			if progress.Phase == BrowserRecoveryWaiting {
+				progress.Phase = BrowserRecoveryInstalling
+				s.saveBrowserRecovery(id, progress)
+			}
+		case <-job.installed:
+		}
+		<-job.installed
+		if job.installErr != nil {
+			finishBrowserCheck(&progress, nil, job.installErr)
 			s.saveBrowserRecovery(id, progress)
-		})
-	}
-	if err == nil {
-		progress.Phase = BrowserRecoveryChecking
-		s.saveBrowserRecovery(id, progress)
-		check, stop := context.WithTimeout(ctx, 30*time.Second)
-		var browser BrowserRuntime
-		browser, err = maintainer.DetectBrowser(check, progress.Selection, progress.Mode)
-		stop()
-		if err == nil {
-			progress.Browser = &browser
+			return
+		}
+		if progress.Mode != BrowserModeHeaded {
+			progress.Phase = BrowserRecoveryChecking
+			s.saveBrowserRecovery(id, progress)
+			<-job.done
+			progress.Phase, progress.Browser, progress.Failure = job.progress.Phase, job.progress.Browser, job.progress.Failure
+			s.saveBrowserRecovery(id, progress)
+			return
 		}
 	}
+	progress.Phase = BrowserRecoveryChecking
+	s.saveBrowserRecovery(id, progress)
+	browser, err := checkBrowser(ctx, maintainer, progress.Selection, progress.Mode)
+	finishBrowserCheck(&progress, browser, err)
+	s.saveBrowserRecovery(id, progress)
+}
+
+// checkBrowser 在独立超时内验证浏览器能否打开空白页。
+func checkBrowser(ctx context.Context, maintainer browserMaintainer, selection BrowserSelection, mode BrowserMode) (*BrowserRuntime, error) {
+	check, stop := context.WithTimeout(ctx, 30*time.Second)
+	defer stop()
+	browser, err := maintainer.DetectBrowser(check, selection, mode)
+	if err != nil {
+		return nil, err
+	}
+	return &browser, nil
+}
+
+// finishBrowserCheck 写入通过结果或公开诊断，保留报告自己的复测身份和确认要求。
+func finishBrowserCheck(progress *BrowserRecovery, browser *BrowserRuntime, err error) {
 	progress.Phase = BrowserRecoveryReady
+	progress.Browser = browser
 	if err != nil {
 		progress.Phase = BrowserRecoveryFailed
 		if !errors.As(err, &progress.Failure) {
@@ -127,7 +165,6 @@ func (s *Service) performBrowserRecovery(id string, progress BrowserRecovery, ma
 			}
 		}
 	}
-	s.saveBrowserRecovery(id, progress)
 }
 
 // saveBrowserRecovery 在独立写入预算内发布阶段；终态随报告一同归档。

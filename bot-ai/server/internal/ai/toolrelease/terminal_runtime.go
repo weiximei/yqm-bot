@@ -52,11 +52,8 @@ func (service *ToolReleases) installedTerminalRuntime() terminal.Runtime {
 	return terminal.Runtime{Node: node, Module: module}
 }
 
-// PrepareTerminalRuntime 在需要 Node PTY 时先探测已有模块和 Node，再补齐缺少的组件。
-// 探测、安装及等待受当前请求和安装互斥约束。
-//
-//	runtime, err := releases.PrepareTerminalRuntime(ctx)
-func (service *ToolReleases) PrepareTerminalRuntime(ctx context.Context) (terminal.Runtime, error) {
+// prepareTerminalRuntime 先探测已有模块和 Node，再补齐缺少的组件。安装受全局互斥约束。
+func (service *ToolReleases) prepareTerminalRuntime(ctx context.Context) (terminal.Runtime, error) {
 	const variable = "YQM_NODE_PTY_MODULE"
 	node, _ := localprogram.Find("node")
 	configured := strings.TrimSpace(os.Getenv(variable)) != ""

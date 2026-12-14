@@ -54,6 +54,8 @@ const source = ref('')
 const expected = ref('')
 /** 是否展开补录表单。 */
 const manual = ref(false)
+/** 当前显式引用的需求转测试规则，未选时走原有人工补录。 */
+const cited = shallowRef<TestRequirement>()
 /** 是否正在发起变更。 */
 const busy = ref(false)
 /** 是否读取输入索引。 */
@@ -196,26 +198,49 @@ function disconnect(): Promise<void> {
   return mutate(async () => {
     if (link.value) link.value = await testing.saveLink({ ...link.value, taskId: '' }, life.signal)
     manual.value = false
+    cited.value = undefined
   })
 }
 
-/** 保存本次人工补录，不改变自动收集设置。 */
+/** 引用共享需求中的一条规则，保留人员看到的业务预期和版本。
+ * @param rule 当前共享任务的规则。
+ */
+function cite(rule: TestRequirement): void {
+  cited.value = rule
+  source.value = ''
+  expected.value = ''
+  manual.value = true
+}
+
+/** 打开或收起通用来源补录。 */
+function toggleManual(): void {
+  const wasManual = manual.value && !cited.value
+  cited.value = undefined
+  source.value = ''
+  expected.value = ''
+  manual.value = !wasManual
+}
+
+/** 保存本次确认或人工补录，不改变自动收集设置。 */
 function submit(): Promise<void> {
   return mutate(async () => {
     if (!task.value) return
-    await testing.addRequirement(
-      task.value.id,
-      {
-        kind: props.kind,
-        sessionId: props.sessionId,
-        source: source.value,
-        expected: expected.value
-      },
-      life.signal
-    )
+    const value = {
+      kind: props.kind,
+      sessionId: props.sessionId,
+      source: source.value,
+      expected: expected.value
+    }
+    if (cited.value) {
+      await testing.correctRequirement(
+        { ...value, ruleId: cited.value.id, revision: cited.value.coverageRevision },
+        life.signal
+      )
+    } else await testing.addRequirement(task.value.id, value, life.signal)
     source.value = ''
     expected.value = ''
     manual.value = false
+    cited.value = undefined
   })
 }
 </script>
@@ -286,6 +311,14 @@ function submit(): Promise<void> {
             @click="emit('source', item)"
             >定位来源消息</Button
           >
+          <Button
+            v-if="item.chatPointId && item.expected"
+            size="xs"
+            variant="outline"
+            class="mt-2"
+            @click="cite(item)"
+            >引用规则</Button
+          >
         </details>
       </article>
       <article class="panel-card">
@@ -307,18 +340,29 @@ function submit(): Promise<void> {
                     : '新增草稿'
                   : item.coverage === TestCoverage.Failed
                     ? '可重试'
-                    : '核对中'
+                    : item.coverage === TestCoverage.Uncovered
+                      ? '待生成'
+                      : '核对中'
             }}</span>
           </li>
         </ul>
-        <Button size="xs" variant="outline" class="mt-2" @click="manual = !manual">补充来源</Button>
+        <Button size="xs" variant="outline" class="mt-2" @click="toggleManual">补充来源</Button>
       </article>
       <form v-if="manual" class="panel-card grid gap-2" @submit.prevent="submit">
+        <template v-if="cited">
+          <h3>确认规则变更</h3>
+          <p class="caption break-words">当前预期 · {{ cited.expected }}</p>
+        </template>
         <label class="grid gap-1">来源原话<Textarea v-model="source" rows="3" required /></label>
         <label class="grid gap-1"
           >确认的验收预期<Textarea v-model="expected" rows="2" placeholder="不确定时留空"
         /></label>
-        <Button size="sm" type="submit" :disabled="busy || !source.trim()">提交补录</Button>
+        <Button
+          size="sm"
+          type="submit"
+          :disabled="busy || !source.trim() || (!!cited && !expected.trim())"
+          >{{ cited ? '确认变更' : '提交补录' }}</Button
+        >
       </form>
       <footer class="flex flex-wrap gap-2">
         <Button size="sm" @click="emit('task', task)">打开测试任务</Button
@@ -402,7 +446,6 @@ function submit(): Promise<void> {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  margin-inline-end: calc(var(--workspace-navigation-clearance, 56px) + 9px);
   border: 1px solid var(--border);
   background: var(--material-sidebar);
   padding: 18px;
@@ -443,7 +486,6 @@ function submit(): Promise<void> {
   .conversation-testing {
     position: absolute;
     inset: 44px 0 0 auto;
-    margin: 0;
     width: min(400px, 100%);
     z-index: 25;
   }

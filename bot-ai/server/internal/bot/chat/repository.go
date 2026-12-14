@@ -77,6 +77,34 @@ func (reader chatReader) workspaceChoices(ctx context.Context) ([]chatsettings.W
 	return chatsettings.Workspaces(ctx, reader.db)
 }
 
+// workspace 按身份读取当前已登记的工作区，用于核验独立任务目录。
+func (reader chatReader) workspace(ctx context.Context, id string) (storage.Workspace, error) {
+	return storage.LookupWorkspace(ctx, reader.db, id)
+}
+
+// savedTaskWorktree 从同一会话读取最近任务，或取对应重试目标的执行目录。
+func (reader chatReader) savedTaskWorktree(ctx context.Context, conversationID, field, value string) (string, error) {
+	query := "SELECT worktree_id FROM bot_chat_turns WHERE conversation_id=? AND del_flag='0'"
+	args := []any{conversationID}
+	switch field {
+	case "group_source_id":
+		query += " AND group_source_id=?"
+		args = append(args, value)
+	case "assistant_id":
+		query += " AND assistant_id=?"
+		args = append(args, value)
+	default:
+		query += " AND retry_of IS NULL"
+	}
+	query += " ORDER BY rowid DESC LIMIT 1"
+	var id string
+	err := reader.db.QueryRowContext(ctx, query, args...).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
 // preferences 读取指定品牌与连接方式的模型偏好。
 func (reader chatReader) preferences(ctx context.Context, provider bot.Provider, mode ai.Mode) (ai.Preferences, int64, error) {
 	return storage.ReadModelPreferences(ctx, reader.db, provider, mode)

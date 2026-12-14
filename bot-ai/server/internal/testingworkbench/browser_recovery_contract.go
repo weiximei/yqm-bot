@@ -67,6 +67,7 @@ type BrowserRecoveryRequest struct {
 // BrowserRecovery 保存一个报告最近一次维护请求的阶段与验证结果。
 type BrowserRecovery struct {
 	ID        string                `json:"id"`                  // 进度和复测幂等身份。
+	TaskID    string                `json:"taskId,omitempty"`    // 报告关联的本机安装任务，纯检测和旧报告省略。
 	Action    BrowserRecoveryAction `json:"action"`              // 本轮由用户发起的动作。
 	Phase     BrowserRecoveryPhase  `json:"phase"`               // 当前阶段或唯一终态。
 	Selection BrowserSelection      `json:"selection,omitempty"` // 探测选择，空值兼容原运行的部署渠道。

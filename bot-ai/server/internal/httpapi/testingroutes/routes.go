@@ -28,6 +28,8 @@ func Register(mux *http.ServeMux, s *test.Service) {
 	}
 	registerRecording(mux, s)
 	registerBrowserRecovery(mux, s)
+	registerFailureTriage(mux, s)
+	registerRequirementChat(mux, s)
 	mux.HandleFunc("GET "+prefix+"/snapshot", func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.Snapshot(r.Context())
 		respond(w, http.StatusOK, v, err)
@@ -53,6 +55,14 @@ func Register(mux *http.ServeMux, s *test.Service) {
 		respond(w, http.StatusOK, v, err)
 	}
 	mux.HandleFunc("GET "+prefix+"/projects/{project}/assets/{id}/yaml", readYAML)
+	mux.HandleFunc("GET "+prefix+"/projects/{project}/assets/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if !transport.RequireToolOrigin(w, r) {
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		value, err := s.ProjectAsset(r.Context(), r.PathValue("project"), r.PathValue("id"))
+		respond(w, http.StatusOK, value, err)
+	})
 	mux.HandleFunc("GET "+prefix+"/projects/{project}/cases/{id}/yaml", readYAML)
 	previewYAML := writeJSON(assetYAMLRequestLimit, func(_ *http.Request, v test.AssetYAMLForm) (test.AssetYAMLPreview, error) {
 		return test.PreviewAssetYAML(v)

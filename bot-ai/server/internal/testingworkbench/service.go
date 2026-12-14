@@ -33,29 +33,31 @@ type ModelResolver func(context.Context, string) (ai.Model, error)
 
 // Service 管理测试领域的校验和运行状态。所有写入先经串行化，再提交到 Repository。
 type Service struct {
-	repo               *Repository
-	files              ProjectFiles   // 项目源文件及归档存储，独立于执行器。
-	runners            *RunnerFactory // 执行、证据与浏览器能力共用的策略实例。
-	resolver           ModelResolver
-	lifetime           context.Context
-	stop               context.CancelFunc
-	mu                 sync.Mutex
-	active             map[string]context.CancelFunc
-	live               map[string]*liveSession // 按运行 ID 隔离的即时状态，持有 mu 时读写。
-	work               chan Run
-	workAvailable      chan struct{}         // 浏览器取走队列项后唤醒等待派发的自动复测。
-	locatorRepairWork  chan locatorRepairJob // 已终态且带有限定位诊断的运行。
-	workers            sync.WaitGroup
-	coverageWake       chan struct{}
-	contextWake        chan struct{}        // 对话入队后的合并唤醒信号。
-	materialWake       chan struct{}        // 导入或重试后唤醒资料处理。
-	workspaceReadSlots chan struct{}        // 资料导入和源码参考共用的工作空间读取额度。
-	modelBudget        *conversation.Budget // 与对话、Skill 和工具维护共用。
-	checkSlots         chan struct{}
-	recoveringBrowser  bool                         // 全服务至多一项浏览器维护，持有 mu 时读写。
-	recordings         map[string]*recordingSession // 录制仅驻本机内存，持有 mu 时访问。
-	drafting           map[string]struct{}          // 各项目未结算的人工起草，持有 mu 时读写。
-	draftJobs          draftJobRegistry             // 人工生成的短期进度，独立于资产写入锁。
+	repo                *Repository
+	files               ProjectFiles   // 项目源文件及归档存储，独立于执行器。
+	runners             *RunnerFactory // 执行、证据与浏览器能力共用的策略实例。
+	resolver            ModelResolver
+	lifetime            context.Context
+	stop                context.CancelFunc
+	mu                  sync.Mutex
+	active              map[string]context.CancelFunc
+	live                map[string]*liveSession // 按运行 ID 隔离的即时状态，持有 mu 时读写。
+	work                chan Run
+	workAvailable       chan struct{}         // 浏览器取走队列项后唤醒等待派发的自动复测。
+	locatorRepairWork   chan locatorRepairJob // 已终态且带有限定位诊断的运行。
+	workers             sync.WaitGroup
+	coverageWake        chan struct{}
+	contextWake         chan struct{}        // 对话入队后的合并唤醒信号。
+	materialWake        chan struct{}        // 导入或重试后唤醒资料处理。
+	requirementChatWake chan struct{}        // 已持久化的独立需求分段或澄清回复。
+	workspaceReadSlots  chan struct{}        // 资料导入和源码参考共用的工作空间读取额度。
+	modelBudget         *conversation.Budget // 与对话、Skill 和工具维护共用。
+	checkSlots          chan struct{}
+	recoveringBrowser   bool                         // 当前是否有报告在维护，持有 mu 时读写。
+	browserEnvironment  *browserEnvironmentJob       // 环境检测最近的 Chromium 任务，持有 mu 时读写。
+	recordings          map[string]*recordingSession // 录制仅驻本机内存，持有 mu 时访问。
+	drafting            map[string]struct{}          // 各项目未结算的人工起草，持有 mu 时读写。
+	draftJobs           draftJobRegistry             // 人工生成的短期进度，独立于资产写入锁。
 }
 
 // New 使用独立的项目文件存储与执行器工厂，接续旧记录并启动运行队列和自动触发轮询。
@@ -73,6 +75,7 @@ func New(ctx context.Context, repo *Repository, files ProjectFiles, runners *Run
 	lifetime, stop := context.WithCancel(ctx)
 	s := &Service{repo: repo, files: files, runners: runners, resolver: resolver, lifetime: lifetime, stop: stop, active: make(map[string]context.CancelFunc), live: make(map[string]*liveSession), work: make(chan Run, 12), workAvailable: make(chan struct{}, 1),
 		coverageWake: make(chan struct{}, 1), contextWake: make(chan struct{}, 1), materialWake: make(chan struct{}, 1), workspaceReadSlots: make(chan struct{}, 2), modelBudget: budget, checkSlots: make(chan struct{}, 1), locatorRepairWork: make(chan locatorRepairJob, 4), recordings: make(map[string]*recordingSession), drafting: make(map[string]struct{})}
+	s.requirementChatWake = make(chan struct{}, 1)
 	if err := s.restoreWorkspaceProjects(ctx); err != nil {
 		stop()
 		return nil, fmt.Errorf("补建历史工作空间的测试项目: %w", err)
@@ -111,6 +114,7 @@ func New(ctx context.Context, repo *Repository, files ProjectFiles, runners *Run
 	s.workers.Go(s.coverageLoop)
 	s.workers.Go(s.contextLoop)
 	s.workers.Go(s.materialLoop)
+	s.workers.Go(s.requirementChatLoop)
 	return s, nil
 }
 
@@ -274,6 +278,20 @@ func (s *Service) SaveCurrentAsset(ctx context.Context, projectID string, update
 	return s.saveAsset(ctx, projectID, update, saveCurrent)
 }
 
+// ProjectAsset 按项目归属读取一项已保存资产，YAML 原文继续走专用入口。
+func (s *Service) ProjectAsset(ctx context.Context, projectID, assetID string) (Asset, error) {
+	var item Asset
+	if err := s.repo.get(ctx, assetDoc, assetID, &item); err != nil {
+		return Asset{}, err
+	}
+	if item.ProjectID != projectID {
+		return Asset{}, ErrMissing
+	}
+	item.YAMLSource = ""
+	item.DraftGaps = caseAssetGaps(item)
+	return item, nil
+}
+
 // saveAsset 以乐观修订号提交编辑，客户端不能覆盖当前或历史快照。
 func (s *Service) saveAsset(ctx context.Context, projectID string, update Asset, mode assetSaveMode) (Asset, error) {
 	return s.saveAssetSource(ctx, projectID, update, mode, nil)
@@ -311,6 +329,22 @@ func (s *Service) saveAssetSource(ctx context.Context, projectID string, update 
 		}
 	}
 	a.Draft = normalizeDefinition(update.Draft)
+	if mode == saveAIDraft {
+		for _, source := range a.Draft.DataSources {
+			if source.Kind != DraftDataCase || source.Step == 0 || slices.Contains(previous.Draft.DataSources, source) {
+				continue
+			}
+			var candidate Asset
+			if err := s.repo.get(ctx, assetDoc, source.AssetID, &candidate); err != nil {
+				return a, err
+			}
+			if candidate.ProjectID != projectID || candidate.Revision != source.Revision {
+				return a, fmt.Errorf("%w: 准备用例已更新，请重新生成", ErrConflict)
+			}
+		}
+	} else {
+		a.Draft.DataSources = retainDraftData(previous.Draft, a.Draft)
+	}
 	if a.Kind == Case && (mode == saveAIDraft || len(previous.DraftGaps) > 0) {
 		requireExpected := update.ID == "" || slices.ContainsFunc(previous.DraftGaps, func(gap CaseDraftGap) bool {
 			return gap.Field == CaseDraftExpected || gap.Field == CaseDraftSteps
@@ -536,7 +570,7 @@ func (s *Service) planAssets(ctx context.Context, a Asset, version int, generate
 			Steps: []Step{{Name: "执行已登记的 Playwright 脚本", Phase: Verify, Action: Open}}}}, nil
 	}
 	if a.Kind == Case {
-		batch := Batch{Name: d.Name, Reset: true, Steps: d.Steps, AssetID: a.ID}
+		batch := Batch{Name: d.Name, Reset: true, Steps: d.Steps, AssetID: a.ID, DataSources: d.DataSources}
 		switch {
 		case version == currentDefinitionVersion && a.Current != nil:
 			batch.CurrentRevision = a.Current.Revision
@@ -573,6 +607,16 @@ func (s *Service) planAssets(ctx context.Context, a Asset, version int, generate
 			return nil, err
 		}
 		expansion[0].Bindings = m.Bindings
+		batchSources := slices.Clone(expansion[0].DataSources)
+		for _, source := range d.DataSources {
+			if source.Member == i+1 {
+				if source.Kind == DraftDataCase && source.AssetID == expansion[0].AssetID {
+					source.Name, source.Version, source.Revision = expansion[0].Name, expansion[0].Version, expansion[0].CurrentRevision
+				}
+				batchSources = append(batchSources, source)
+			}
+		}
+		expansion[0].DataSources = batchSources
 		if a.Kind == Flow && i > 0 {
 			expansion[0].Reset = false
 		}
@@ -599,7 +643,9 @@ func (s *Service) planAssets(ctx context.Context, a Asset, version int, generate
 func definition(a Asset, version int) (Definition, error) {
 	if version == 0 {
 		if usesAssetYAML(a.Kind) && a.YAMLSource != "" {
-			return parseAssetYAML(a.Kind, a.YAMLSource)
+			def, err := parseAssetYAML(a.Kind, a.YAMLSource)
+			def.DataSources = retainDraftData(a.Draft, def)
+			return def, err
 		}
 		return a.Draft, nil
 	}

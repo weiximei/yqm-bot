@@ -10,7 +10,6 @@ import (
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/bot"
 	chatsettings "git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/bot/settings"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/conversation"
-	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/storage"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/workbench/workspace"
 )
 
@@ -27,11 +26,11 @@ func applyTaskWorktree(ctx context.Context, tx chatTransaction, snapshot *chatSn
 	case id != "":
 		// 显式选择新工作区时仍沿用已校验的原消息和附件。
 	case input.GroupSourceID != "":
-		id, err = tx.savedTaskWorktree(ctx, snapshot.conversation, "group_source_id", input.GroupSourceID)
+		id, err = tx.reader.savedTaskWorktree(ctx, snapshot.conversation, "group_source_id", input.GroupSourceID)
 	case input.RetryReplyID != "":
-		id, err = tx.savedTaskWorktree(ctx, snapshot.conversation, "assistant_id", input.RetryReplyID)
+		id, err = tx.reader.savedTaskWorktree(ctx, snapshot.conversation, "assistant_id", input.RetryReplyID)
 	default:
-		id, err = tx.savedTaskWorktree(ctx, snapshot.conversation, "", "")
+		id, err = tx.reader.savedTaskWorktree(ctx, snapshot.conversation, "", "")
 	}
 	if err != nil || id == "" {
 		return err
@@ -39,7 +38,7 @@ func applyTaskWorktree(ctx context.Context, tx chatTransaction, snapshot *chatSn
 	if !conversation.ValidID(id) {
 		return fmt.Errorf("%w: 工作区身份无效", bot.ErrInput)
 	}
-	entry, err := storage.LookupWorkspace(ctx, tx.sql, id)
+	entry, err := tx.reader.workspace(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && entry.Worktree == nil) {
 		return fmt.Errorf("%w: 独立工作区已移动或不可用", bot.ErrInput)
 	}
@@ -58,27 +57,4 @@ func applyTaskWorktree(ctx context.Context, tx chatTransaction, snapshot *chatSn
 	}
 	snapshot.worktreeID = id
 	return nil
-}
-
-// savedTaskWorktree 从同一会话读取最近任务，或取对应重试目标的执行目录。
-func (tx chatTransaction) savedTaskWorktree(ctx context.Context, conversationID, field, value string) (string, error) {
-	query := "SELECT worktree_id FROM bot_chat_turns WHERE conversation_id=? AND del_flag='0'"
-	args := []any{conversationID}
-	switch field {
-	case "group_source_id":
-		query += " AND group_source_id=?"
-		args = append(args, value)
-	case "assistant_id":
-		query += " AND assistant_id=?"
-		args = append(args, value)
-	default:
-		query += " AND retry_of IS NULL"
-	}
-	query += " ORDER BY rowid DESC LIMIT 1"
-	var id string
-	err := tx.sql.QueryRowContext(ctx, query, args...).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	return id, err
 }

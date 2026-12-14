@@ -12,6 +12,7 @@ import {
 import { currentDefinition } from '../../presentation'
 import { caseDraftFieldLabel, caseDraftGapKey } from './case-draft-fields'
 import TestingActionIcon from '../actions/TestingActionIcon.vue'
+import TestingDataSources from '../sources/TestingDataSources.vue'
 
 const props = defineProps<{
   /** 本轮返回的草稿。 */ asset: TestAsset
@@ -24,6 +25,7 @@ const emit = defineEmits<{
   /** 继续补齐本轮尚未确认的步骤或环节。 */ complete: []
   /** 打开当前项目的环境配置。 */ configure: []
   /** 打开本轮草稿的试跑设置。 */ trial: []
+  /** 打开生成时引用的同项目用例。 */ source: [asset: TestAsset]
 }>()
 
 /** 环节校验结果只对应当前已保存编排。 */
@@ -79,6 +81,14 @@ watch(
 function caseName(id: string): string {
   return currentDefinition(props.assets.find((asset) => asset.id === id))?.name ?? ''
 }
+
+/** 从当前项目索引打开来源。
+ * @param id 保存的用例身份。
+ */
+function openSource(id: string): void {
+  const asset = props.assets.find((entry) => entry.id === id)
+  if (asset) emit('source', asset)
+}
 </script>
 
 <template>
@@ -87,6 +97,7 @@ function caseName(id: string): string {
       {{ asset.draft.name }} ·
       {{ isFlow ? asset.draft.members.length + ' 个环节' : asset.draft.steps.length + ' 个步骤' }}
     </p>
+    <TestingDataSources :sources="asset.draft.dataSources ?? []" navigable @open="openSource" />
     <ol v-if="isFlow" class="grid max-h-52 gap-2 overflow-y-auto" aria-label="编排环节">
       <li
         v-for="(member, index) in asset.draft.members"

@@ -454,7 +454,7 @@ function restore(event: Event): void {
 <template>
   <Dialog v-model:open="open" :modal="false">
     <DialogContent
-      class="agent-history-drawer flex flex-col gap-3 p-3"
+      class="agent-history-drawer z-20 flex flex-col gap-3 p-3"
       @interact-outside="outside"
       @close-auto-focus="restore"
     >

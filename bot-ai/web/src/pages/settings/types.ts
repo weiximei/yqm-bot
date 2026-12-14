@@ -6,6 +6,7 @@ import { desktopApplication } from '@/services/desktop-updates'
 export enum SettingsTab {
   /** AI 连接与新会话偏好，默认分类。 */ Ai = 'ai',
   /** 公共 MCP 服务器。 */ Mcp = 'mcp',
+  /** 本机依赖检测及安装进度。 */ Environment = 'environment',
   /** 本机个人技能目录。 */ Skills = 'skills',
   /** 共享空间与目录元数据。 */ Workspace = 'workspace',
   /** 主题、材质和控件尺寸。 */ Appearance = 'appearance',
@@ -110,6 +111,12 @@ export const settingsCategories: readonly SettingsCategory[] = [
     label: '工作空间',
     description: '登记项目目录，管理文件访问范围与 Git 能力。',
     icon: SettingsNavigationIcon.Workspace
+  },
+  {
+    id: SettingsTab.Environment,
+    label: '环境检测',
+    description: '检查本机依赖，查看安装进度并修复缺项。',
+    icon: SettingsActionIcon.Monitor
   },
   {
     id: SettingsTab.Testing,

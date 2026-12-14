@@ -47,7 +47,13 @@ func (repository *Repository) session(ctx context.Context, id string) (Session, 
 
 // directory 将已登记的项目标记解析成本机根目录。
 func (repository *Repository) directory(ctx context.Context, id string) (string, error) {
-	return workspaceDirectory(ctx, repository.db, id)
+	item, err := repository.workspace(ctx, id)
+	return item.Root, err
+}
+
+// workspace 读取 Agent 使用的登记工作区及名称。
+func (repository *Repository) workspace(ctx context.Context, id string) (storage.Workspace, error) {
+	return resolveWorkspace(ctx, repository.db, id)
 }
 
 // agentTurnPageSize 限制工作台和历史预览单次读取的轮次数量。
@@ -250,12 +256,6 @@ func (tx transaction) directory(ctx context.Context, id string) (string, error) 
 // workspace 读取当前事务中用于执行和并发保护的工作区快照。
 func (tx transaction) workspace(ctx context.Context, id string) (storage.Workspace, error) {
 	return resolveWorkspace(ctx, tx.sql, id)
-}
-
-// workspaceDirectory 将已登记工作空间身份解析为本机根目录。
-func workspaceDirectory(ctx context.Context, db storage.RowQuerier, id string) (string, error) {
-	item, err := resolveWorkspace(ctx, db, id)
-	return item.Root, err
 }
 
 // resolveWorkspace 返回经核验的目录和可用于任务并发保护的登记身份。

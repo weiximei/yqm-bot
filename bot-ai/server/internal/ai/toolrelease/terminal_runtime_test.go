@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 )
 
 // TestTerminalReusesLocalModule 验证自动准备优先使用本机已安装且通过 PTY 探测的组件。
@@ -74,6 +75,48 @@ func TestTerminalRuntimeCanCancelWaiting(t *testing.T) {
 	cancel()
 	if _, err := service.PrepareTerminalRuntime(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("应立即取消等待，得到 %v", err)
+	}
+}
+
+// TestTerminalPreparationSharesAutomaticTask 验证终端自动准备与设置重复触发共用身份和同一进度。
+func TestTerminalPreparationSharesAutomaticTask(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("YQM_NODE_PTY_MODULE", "")
+	service := New(t.TempDir())
+	service.installing <- struct{}{}
+	defer func() { <-service.installing }()
+	defer service.CloseTerminalPreparation()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := service.PrepareTerminalRuntime(ctx)
+		result <- err
+	}()
+	var automatic *TerminalPreparationView
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for automatic == nil {
+		select {
+		case <-ctx.Done():
+			t.Fatal("终端启动没有公开自动准备任务")
+		case <-tick.C:
+			automatic = service.TerminalPreparation()
+		}
+	}
+	for range 2 {
+		manual, err := service.StartTerminalPreparation(ctx)
+		if err != nil || manual.ID != automatic.ID || manual.Phase != TerminalPreparing {
+			t.Fatalf("设置应加入自动发起的同一笔任务：%+v，%v", manual, err)
+		}
+	}
+	service.CloseTerminalPreparation()
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Fatalf("服务退出应取消等待中的同一任务：%v", err)
+	}
+	if final := service.TerminalPreparation(); final.ID != automatic.ID || final.Phase != TerminalFailed {
+		t.Fatalf("关闭服务后应收敛为原任务的失败快照：%+v", final)
 	}
 }
 

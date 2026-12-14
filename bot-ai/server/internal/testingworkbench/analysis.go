@@ -9,25 +9,50 @@ import (
 	"unicode/utf8"
 
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/ai"
+	chat "git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/testingworkbench/requirementchat"
 )
 
-// resolveModel 将未配置模型和空的适配器结果都结算为可恢复的暂不可用。
-func (s *Service) resolveModel(ctx context.Context, connection string) (ai.Model, error) {
+// validateRequirementModel 在入队前校验身份和偏好的传输格式，实际模型能力由受限适配器复核。
+func validateRequirementModel(selection chat.ModelSelection) error {
+	if len(selection.Connection) > 100 {
+		return invalid("AI 连接无效")
+	}
+	if preferences := selection.Preferences; preferences != nil &&
+		(selection.Connection == "" || !ai.ValidModelID(ai.ModeACP, preferences.Model) || !ai.ValidEffort(preferences.Effort)) {
+		return invalid("AI 模型或思考等级无效")
+	}
+	return nil
+}
+
+// resolveModel 取得受限连接的独立快照，显式选项仅应用于本次执行。
+func (s *Service) resolveModel(ctx context.Context, connection string, preferences *ai.Preferences) (ai.Model, error) {
 	if s.resolver == nil {
 		return nil, ai.ErrUnavailable
 	}
 	model, err := s.resolver(ctx, connection)
-	if err == nil && model == nil {
+	if err != nil {
+		return nil, err
+	}
+	if model == nil {
 		return nil, ai.ErrUnavailable
 	}
-	return model, err
+	if preferences == nil {
+		return model, nil
+	}
+	configurable, ok := model.(ai.ConfigurableModel)
+	if !ok || !ai.ValidModelID(model.Mode(), preferences.Model) || !ai.SupportsEffort(model.Mode(), preferences.Effort) {
+		return nil, ai.ErrUnsupportedOption
+	}
+	return configurable.WithPreferences(*preferences), nil
 }
 
 // analysisJSON 使用已配置连接判定用户明确选中的资料或会话内容。
 func (s *Service) analysisJSON(ctx context.Context, connection, prompt string, input any, images []ai.ImageInput, output any) error {
-	if s.resolver == nil {
-		return ai.ErrUnavailable
-	}
+	return s.analysisWithModel(ctx, chat.ModelSelection{Connection: connection}, prompt, input, images, output)
+}
+
+// analysisWithModel 使用受限连接及本次偏好分析资料，按共享额度和超时释放执行资源。
+func (s *Service) analysisWithModel(ctx context.Context, selection chat.ModelSelection, prompt string, input any, images []ai.ImageInput, output any) error {
 	ctx, stop := context.WithTimeout(ctx, 55*time.Second)
 	defer stop()
 	release, err := s.modelBudget.Acquire(ctx)
@@ -35,7 +60,7 @@ func (s *Service) analysisJSON(ctx context.Context, connection, prompt string, i
 		return err
 	}
 	defer release()
-	model, err := s.resolveModel(ctx, connection)
+	model, err := s.resolveModel(ctx, selection.Connection, selection.Preferences)
 	if err != nil {
 		return err
 	}

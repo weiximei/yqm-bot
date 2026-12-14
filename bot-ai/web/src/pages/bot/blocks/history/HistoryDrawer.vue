@@ -295,7 +295,7 @@ onScopeDispose(cancelReads)
 <template>
   <Dialog v-model:open="open" :modal="false">
     <DialogContent
-      class="bot-history-drawer translate-x-0 translate-y-0"
+      class="bot-history-drawer z-20 translate-x-0 translate-y-0"
       @interact-outside="handleOutside"
       @close-auto-focus="restoreFocus"
     >

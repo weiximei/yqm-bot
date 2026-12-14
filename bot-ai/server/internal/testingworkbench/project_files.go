@@ -15,6 +15,10 @@ import (
 type ProjectFiles interface {
 	// ReadProjectFile 读取受限大小的项目源文件，缺失时返回可由 fs.ErrNotExist 判断的错误。
 	ReadProjectFile(directory, path string, limit int) ([]byte, error)
+	// ReadFixtureCatalog 读取可信项目的夹具清单，缺少时返回 fs.ErrNotExist。
+	ReadFixtureCatalog(directory string) ([]byte, error)
+	// HasUploadFixture 验证固定文件位于真实夹具目录内且可供上传。
+	HasUploadFixture(directory, name string) bool
 	// SaveProjectFile 原子替换项目内的文件，路径相对于项目目录。
 	SaveProjectFile(directory, path string, data []byte) error
 	// RemoveProjectFile 删除项目内文件，用于回滚尚未提交的源文。

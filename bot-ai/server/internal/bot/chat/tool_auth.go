@@ -84,7 +84,7 @@ func (chat *ChatService) OpenClaudeLoginTerminal(ctx context.Context, profile st
 
 // AIProfileCatalog 使用连接保存的实际路径和环境，探测模型及单个或全部模型的可选等级。
 func (chat *ChatService) AIProfileCatalog(ctx context.Context, id, model string, allModels bool) (ai.Catalog, error) {
-	if chat.profiles == nil || !validModelID(ai.ModeACP, model) {
+	if chat.profiles == nil || !ai.ValidModelID(ai.ModeACP, model) {
 		return ai.Catalog{}, bot.ErrInput
 	}
 	release, err := chat.reserveInspection(allModels)

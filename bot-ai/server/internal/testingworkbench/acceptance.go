@@ -129,6 +129,12 @@ func (s *Service) acceptanceItem(ctx context.Context, projectID string, env Envi
 		return item, nil
 	}
 	steps := ordered(def.Steps)
+	for _, source := range def.DataSources {
+		if source.Kind == DraftDataFixture && source.Environment != "" && source.Environment != env.ID {
+			item.Reason = "登记的测试夹具不适用本次验收环境"
+			return item, nil
+		}
+	}
 	for _, step := range steps {
 		if strings.HasPrefix(step.Value, "{{credential.") && env.CredentialRef == "" {
 			item.Reason = "测试环境未选择凭据引用"
@@ -141,7 +147,7 @@ func (s *Service) acceptanceItem(ctx context.Context, projectID string, env Envi
 		return item, nil
 	}
 	item.Included, item.Revision = true, revision
-	item.batch = Batch{Name: item.Name, Reset: true, AssetID: asset.ID, Steps: steps, Version: item.Version, Revision: revision}
+	item.batch = Batch{Name: item.Name, Reset: true, AssetID: asset.ID, Steps: steps, Version: item.Version, Revision: revision, DataSources: def.DataSources}
 	return item, nil
 }
 

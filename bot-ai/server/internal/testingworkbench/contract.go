@@ -1,7 +1,11 @@
 // Package testingworkbench 管理自研应用的测试项目、版本化资产、开发任务和可追溯运行。
 package testingworkbench
 
-import "time"
+import (
+	"time"
+
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/ai"
+)
 
 // AssetKind 区分三类可运行的测试资产。
 type AssetKind string
@@ -215,6 +219,8 @@ const (
 	Terminal SourceKind = "terminal"
 	// MaterialSource 是用户明确添加的需求或原型文件。
 	MaterialSource SourceKind = "material"
+	// RequirementChatSource 表示需求分析会话中已确认的共享规则。
+	RequirementChatSource SourceKind = "requirement_chat"
 )
 
 // Environment 保存项目方提供的独立测试环境，不写入明文账号密码。
@@ -330,14 +336,15 @@ const (
 
 // Definition 保存可独立复现的用例、流程或套件内容。
 type Definition struct {
-	Name         string     `json:"name"`                  // 资产名称。
-	Goal         string     `json:"goal"`                  // 目标及验收预期。
-	Module       string     `json:"module"`                // 所属业务模块。
-	Dependencies []string   `json:"dependencies"`          // 用于选择受影响资产的共享依赖。
-	StepDelayMS  *StepDelay `json:"stepDelayMs,omitempty"` // 用例或编排的默认步骤停留时间，缺省为正常。
-	Steps        []Step     `json:"steps"`                 // 用例步骤。
-	Script       *ScriptRef `json:"script,omitempty"`      // Playwright 清单中的脚本版本，其他资产留空。
-	Members      []Member   `json:"members"`               // 流程或套件成员。
+	Name         string            `json:"name"`                  // 资产名称。
+	Goal         string            `json:"goal"`                  // 目标及验收预期。
+	Module       string            `json:"module"`                // 所属业务模块。
+	Dependencies []string          `json:"dependencies"`          // 用于选择受影响资产的共享依赖。
+	StepDelayMS  *StepDelay        `json:"stepDelayMs,omitempty"` // 用例或编排的默认步骤停留时间，缺省为正常。
+	Steps        []Step            `json:"steps"`                 // 用例步骤。
+	Script       *ScriptRef        `json:"script,omitempty"`      // Playwright 清单中的脚本版本，其他资产留空。
+	Members      []Member          `json:"members"`               // 流程或套件成员。
+	DataSources  []DraftDataSource `json:"dataSources,omitempty"` // 服务核验的生成来源，YAML 仍保存实际步骤与绑定。
 }
 
 // Version 是资产不可变的已保存版本。
@@ -363,6 +370,7 @@ type Asset struct {
 	Versions   []Version          `json:"versions"`            // 历史不可变版本。
 	Current    *CurrentDefinition `json:"current,omitempty"`   // 当前执行定义，旧资产回退到最近发布版本。
 	DraftGaps  []CaseDraftGap     `json:"draftGaps,omitempty"` // AI 用例草稿等待确认的字段，历史资产可缺省。
+	Reused     bool               `json:"reused,omitempty"`    // 本次生成响应直接推荐现有用例，持久资产不设置。
 	YAMLSource string             `json:"caseYaml,omitempty"`  // 已保存的用例或编排原文；沿用旧文档键名，旧资产可为空。
 }
 
@@ -374,6 +382,7 @@ type Batch struct {
 	Bindings        map[string]string `json:"bindings"`                  // 应用前序输出后的本轮入参。
 	Steps           []Step            `json:"steps"`                     // 执行时冻结的步骤。
 	AssetID         string            `json:"assetId"`                   // 该浏览器步骤绑定的用例。
+	DataSources     []DraftDataSource `json:"dataSources,omitempty"`     // 本环节实际步骤及输入的来源快照。
 	Version         int               `json:"version,omitempty"`         // 本轮验收引用的正式版本，草稿时省略。
 	Revision        int               `json:"revision,omitempty"`        // 本轮引用的草稿修订号。
 	CurrentRevision int               `json:"currentRevision,omitempty"` // 本轮冻结的当前定义修订号。
@@ -561,6 +570,8 @@ const (
 	CoverageClarify Coverage = "clarify"
 	// CoveragePending 已排入后台核对。
 	CoveragePending Coverage = "pending"
+	// CoverageUncovered 已确认，但用户尚未选择生成用例。
+	CoverageUncovered Coverage = "uncovered"
 	// CoverageExisting 现有的已发布用例覆盖了完全相同的预期。
 	CoverageExisting Coverage = "existing"
 	// CoverageDraft 生成独立建议稿，不覆盖人员编辑。
@@ -589,12 +600,18 @@ type Requirement struct {
 	Candidate  string `json:"candidate,omitempty"`  // 待确认的候选预期。
 	Superseded bool   `json:"superseded,omitempty"` // 已被明确更正的历史规则。
 
-	MaterialID           string `json:"materialId,omitempty"`           // 来源文件快照。
-	MaterialName         string `json:"materialName,omitempty"`         // 文件相对路径。
-	MaterialLine         int    `json:"materialLine,omitempty"`         // Markdown 原文起始行，图像为零。
-	ConflictMaterialID   string `json:"conflictMaterialId,omitempty"`   // 产生冲突的另一份任务资料。
-	ConflictMaterialName string `json:"conflictMaterialName,omitempty"` // 冲突来源的文件名。
-	UserConfirmed        bool   `json:"userConfirmed,omitempty"`        // 人员已明确确认当前规则，资料复核保留该决定。
+	MaterialID           string          `json:"materialId,omitempty"`           // 来源文件快照。
+	MaterialName         string          `json:"materialName,omitempty"`         // 文件相对路径。
+	MaterialLine         int             `json:"materialLine,omitempty"`         // Markdown 原文起始行，图像为零。
+	ConflictMaterialID   string          `json:"conflictMaterialId,omitempty"`   // 产生冲突的另一份任务资料。
+	ConflictMaterialName string          `json:"conflictMaterialName,omitempty"` // 冲突来源的文件名。
+	UserConfirmed        bool            `json:"userConfirmed,omitempty"`        // 人员已明确确认当前规则，资料复核保留该决定。
+	ChatPointID          string          `json:"chatPointId,omitempty"`          // 需求转测试的稳定测试点；跨会话更正后继续使用。
+	ChatConnection       string          `json:"chatConnection,omitempty"`       // 需求转测试指定的 AI 连接，缺省沿用工作台默认。
+	ChatPreferences      *ai.Preferences `json:"chatPreferences,omitempty"`      // 需求转测试入队时指定的模型和档位，缺省沿用连接偏好。
+	ChatModule           string          `json:"chatModule,omitempty"`           // 需求转测试提取的模块，空时由用例模型决定。
+	CorrectedKind        SourceKind      `json:"correctedKind,omitempty"`        // 手工引用确认所在的会话类型。
+	CorrectedSession     string          `json:"correctedSession,omitempty"`     // 手工引用确认所在的会话 ID。
 
 }
 

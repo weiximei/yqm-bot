@@ -60,7 +60,11 @@ func (s *Store) ReadProjectFile(directory, path string, limit int) ([]byte, erro
 		return nil, err
 	}
 	defer root.Close()
-	name := filepath.FromSlash(path)
+	return readRegularFile(root, filepath.FromSlash(path), limit)
+}
+
+// readRegularFile 在调用方持有的目录边界内读取文件并限制长度。
+func readRegularFile(root *os.Root, name string, limit int) ([]byte, error) {
 	info, err := root.Lstat(name)
 	if err != nil {
 		return nil, err
@@ -78,6 +82,55 @@ func (s *Store) ReadProjectFile(directory, path string, limit int) ([]byte, erro
 		return nil, fs.ErrInvalid
 	}
 	return data, err
+}
+
+// MaxUploadFixtureBytes 是单个上传夹具的字节上限，生成与执行共用。
+const MaxUploadFixtureBytes = 2 << 20
+
+// OpenFixtures 打开项目中真实的夹具目录。目录不存在时兼容未登记夹具的项目。
+//
+//	root, err := store.OpenFixtures(projectDirectory)
+//	if err == nil {
+//		defer root.Close()
+//	}
+func (s *Store) OpenFixtures(directory string) (*os.Root, error) {
+	project, err := s.OpenProject(directory, false)
+	if err != nil {
+		return nil, err
+	}
+	defer project.Close()
+	info, err := project.Lstat("fixtures")
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fs.ErrInvalid
+	}
+	return project.OpenRoot("fixtures")
+}
+
+// ReadFixtureCatalog 读取有界的项目登记清单。调用方解析结构及校验环境归属。
+func (s *Store) ReadFixtureCatalog(directory string) ([]byte, error) {
+	root, err := s.OpenFixtures(directory)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return readRegularFile(root, "catalog.json", 16<<10)
+}
+
+// HasUploadFixture 只核对已登记的普通文件和大小，生成时无需读取文件内容。
+func (s *Store) HasUploadFixture(directory, name string) bool {
+	if !filepath.IsLocal(name) || filepath.Base(name) != name {
+		return false
+	}
+	root, err := s.OpenFixtures(directory)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	info, err := root.Lstat(name)
+	return err == nil && info.Mode().IsRegular() && info.Size() <= MaxUploadFixtureBytes
 }
 
 // RemoveProjectFile 回收数据库提交失败时刚写入的项目文件。

@@ -14,6 +14,15 @@ type coverageJob struct {
 	taskID      string
 	projectID   string
 	requirement Requirement
+	document    documentKind // 需求会话独立时使用私有任务记录。
+}
+
+// taskDocument 兼容开发任务原有队列项。
+func (job coverageJob) taskDocument() documentKind {
+	if job.document == "" {
+		return taskDoc
+	}
+	return job.document
 }
 
 // coverageResult 分隔直接复用、模型建议和要冻结的源版本。
@@ -65,14 +74,14 @@ func (s *Service) coverageLoop() {
 
 // nextCoverage 查找一条等待核对的规则。
 func (s *Service) nextCoverage() (*coverageJob, error) {
-	tasks, err := list[DevelopmentTask](s.lifetime, s.repo, taskDoc, 250)
-	if err != nil {
-		return nil, err
-	}
-	for _, task := range tasks {
+	for _, document := range []documentKind{taskDoc, requirementChatTaskDoc} {
+		task, err := s.repo.pendingCoverageTask(s.lifetime, document)
+		if err != nil {
+			return nil, err
+		}
 		for _, r := range task.Requirements {
 			if r.Coverage == CoveragePending && r.Expected != "" && !r.Superseded {
-				return &coverageJob{taskID: task.ID, projectID: task.ProjectID, requirement: r}, nil
+				return &coverageJob{taskID: task.ID, projectID: task.ProjectID, requirement: r, document: document}, nil
 			}
 		}
 	}
@@ -81,11 +90,17 @@ func (s *Service) nextCoverage() (*coverageJob, error) {
 
 // cover 先检查同项目既有覆盖。生成失败单独结算，不影响原笔开发任务。
 func (s *Service) cover(job coverageJob) error {
-	assets, err := list[Asset](s.lifetime, s.repo, assetDoc, 500)
+	expected := strings.TrimSpace(job.requirement.Expected)
+	var assets []Asset
+	var err error
+	if job.requirement.ChatPointID != "" {
+		assets, err = s.repo.requirementChatCases(s.lifetime, job.projectID, expected)
+	} else {
+		assets, err = list[Asset](s.lifetime, s.repo, assetDoc, 500)
+	}
 	if err != nil {
 		return err
 	}
-	expected := strings.TrimSpace(job.requirement.Expected)
 	result := coverageResult{status: CoverageFailed}
 	if id := job.requirement.PriorAssetID; id != "" {
 		var asset Asset
@@ -102,7 +117,8 @@ func (s *Service) cover(job coverageJob) error {
 		if a.ProjectID != job.projectID || a.Kind != Case {
 			continue
 		}
-		if slices.ContainsFunc(a.Versions, func(version Version) bool {
+		currentMatches := a.Current != nil && strings.TrimSpace(a.Current.Definition.Goal) == expected
+		if (job.requirement.ChatPointID != "" && currentMatches) || slices.ContainsFunc(a.Versions, func(version Version) bool {
 			return strings.TrimSpace(version.Definition.Goal) == expected
 		}) {
 			result.status, result.asset = CoverageExisting, a.ID
@@ -110,11 +126,12 @@ func (s *Service) cover(job coverageJob) error {
 		}
 	}
 	result.candidates = s.suggestCoverage(job.projectID, expected, assets)
-	module := ""
+	module := job.requirement.ChatModule
 	if result.prior != nil {
 		module = result.prior.Module
 	}
-	draft, err := s.propose(s.lifetime, job.projectID, expected, module, "", draftContext{prior: result.prior})
+	draft, err := s.propose(s.lifetime, job.projectID, expected, module, job.requirement.ChatConnection,
+		draftContext{prior: result.prior, preferences: job.requirement.ChatPreferences})
 	if s.lifetime.Err() != nil {
 		return s.lifetime.Err()
 	}
@@ -181,7 +198,7 @@ func (s *Service) settleCoverage(job coverageJob, result coverageResult) error {
 	ctx, stop := context.WithTimeout(s.lifetime, 3*time.Second)
 	defer stop()
 	var task DevelopmentTask
-	if err := s.repo.get(ctx, taskDoc, job.taskID, &task); err != nil {
+	if err := s.repo.get(ctx, job.taskDocument(), job.taskID, &task); err != nil {
 		return err
 	}
 	for i := range task.Requirements {
@@ -229,13 +246,13 @@ func (s *Service) settleCoverage(job coverageJob, result coverageResult) error {
 			if err != nil {
 				return err
 			}
-			if err := s.repo.saveCoverage(ctx, task, result.draft, detail); err != nil {
+			if err := s.repo.saveCoverage(ctx, job.taskDocument(), task, result.draft, detail); err != nil {
 				rollback()
 				return err
 			}
 			return nil
 		}
-		return s.repo.saveCoverage(ctx, task, Asset{}, detail)
+		return s.repo.saveCoverage(ctx, job.taskDocument(), task, Asset{}, detail)
 	}
 	return nil
 }

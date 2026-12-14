@@ -78,6 +78,8 @@ type ToolReleases struct {
 	client *http.Client
 	// installing 对同一个本机服务的安装操作作全局互斥。
 	installing chan struct{}
+	// terminalPreparation 是自动启动终端和设置页共用的运行时准备任务。
+	terminalPreparation terminalPreparation
 }
 
 // New 将安装目录绑定到当前数据根。查询不会创建目录或改变运行配置。

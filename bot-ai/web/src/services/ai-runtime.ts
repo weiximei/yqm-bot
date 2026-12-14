@@ -5,7 +5,7 @@
  */
 import type { AiProvider } from '@/pages/bot/types'
 import { Method, object, request } from './local-request'
-import { isConnectionProvider } from './workbench-settings'
+import { isConnectionProvider, isEffort, type AIPreferences } from './workbench-settings'
 
 /** 连接选择器向 Go 查询的执行能力。 */
 export enum AiExecutionAccess {
@@ -18,6 +18,8 @@ export interface AIConnectionChoice {
   /** 命名连接 UUID，内置品牌为空。 */ id: string
   /** 内置品牌或命名连接所属品牌。 */ provider: AiProvider
   /** 命名连接的显示名，内置品牌为空。 */ name: string
+  /** 该连接保存的模型和档位，旧服务可省略。 */ preferences?: AIPreferences
+  /** 实际连接的模型名称，空或旧服务缺省时使用工具默认提示。 */ defaultModel?: string
 }
 
 /** 将两类连接转换为表单可传给 Go 的稳定键。
@@ -46,9 +48,23 @@ export async function readAIRuntimeChoices(
       !choice ||
       typeof choice.id !== 'string' ||
       typeof choice.name !== 'string' ||
-      !isConnectionProvider(choice.provider)
+      !isConnectionProvider(choice.provider) ||
+      (choice.defaultModel !== undefined && typeof choice.defaultModel !== 'string')
     )
       throw new Error('AI 运行连接格式无效')
-    return { id: choice.id, provider: choice.provider, name: choice.name }
+    let preferences: AIPreferences | undefined
+    if (choice.preferences !== undefined) {
+      const values = object(choice.preferences)
+      if (!values || typeof values.model !== 'string' || !isEffort(values.effort))
+        throw new Error('AI 运行连接偏好格式无效')
+      preferences = { model: values.model, effort: values.effort }
+    }
+    return {
+      id: choice.id,
+      provider: choice.provider,
+      name: choice.name,
+      defaultModel: choice.defaultModel,
+      preferences
+    }
   })
 }

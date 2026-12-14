@@ -145,7 +145,9 @@ test('Bot 和 Agent 显示 Codex ACP 完整 Skill 并原样调用，包含续接
   await expect(bot.getByText('Codex 已执行 ' + first, { exact: true })).toBeVisible()
   await expect(botInput).toBeEditable()
   await botInput.press('/')
-  const slash = bot.getByRole('listbox', { name: 'CLI 命令' })
+  const slash = bot
+    .getByRole('listbox', { name: 'CLI 命令' })
+    .getByRole('group', { name: 'CLI 原生命令 · 当前连接' })
   await expect(slash.getByRole('option')).toHaveCount(1)
   await expect(slash.getByRole('option')).toContainText('/status')
   await botInput.fill('')

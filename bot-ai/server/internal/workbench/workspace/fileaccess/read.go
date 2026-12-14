@@ -1,5 +1,12 @@
-// Package workspacefiles 通过已核验的工作空间句柄实现有界的只读文件访问。
-package workspacefiles
+// Package fileaccess 通过已核验的工作空间句柄实现有界的只读文件访问。
+//
+// 调用方从自身领域核验根目录后打开句柄，读取完成后释放：
+//
+//	folder, err := fileaccess.OpenDirectory(ctx, workspace.Root, "docs")
+//	if err != nil { return err }
+//	defer folder.Close()
+//	data, err := fileaccess.ReadRegular(folder, "requirements.md", 18_000)
+package fileaccess
 
 import (
 	"context"

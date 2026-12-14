@@ -631,6 +631,53 @@ function handle(line) {
         delta(JSON.stringify(decision))
         return write({ id, result: { stopReason: 'end_turn' } })
       }
+      if (prompt.includes('分析一个需求章节')) {
+        const material = JSON.parse(input)
+        const marker = process.env.YQM_E2E_ACP_EVENTS + '.requirement-tail-retry'
+        const rules = [
+          ['检查订单标题', '订单详情应显示订单标题。'],
+          ['检查订单编号', '订单详情应显示订单编号。'],
+          ['检查已付款状态', '已付款订单应显示已付款。'],
+          ['末章退款时点', '退款时点需进一步确认。', '退款应何时完成？']
+        ]
+        if (material.section === '末章退款' && !existsSync(marker)) {
+          writeFileSync(marker, 'attempted')
+          delta('本次未收到有效的章节结果。')
+          return write({ id, result: { stopReason: 'end_turn' } })
+        }
+        if (
+          material.filename === '订单确认区原型.png' &&
+          params.prompt.some(({ type }) => type === 'image')
+        ) {
+          delta(
+            JSON.stringify([
+              {
+                title: '订单确认区原型规则',
+                evidence: '原型包含订单确认区。',
+                expected: '订单页显示确认区。',
+                clarify: true,
+                question: '哪些订单需要显示确认区？'
+              }
+            ])
+          )
+          return write({ id, result: { stopReason: 'end_turn' } })
+        }
+        delta(
+          JSON.stringify(
+            rules.flatMap(([title, evidence, question]) =>
+              material.text.includes(evidence)
+                ? [{ title, evidence, expected: evidence, clarify: Boolean(question), question }]
+                : []
+            )
+          )
+        )
+        return write({ id, result: { stopReason: 'end_turn' } })
+      }
+      if (prompt.includes('核对用户对指定测试点的这次回答')) {
+        const answer = JSON.parse(input).answer
+        delta(JSON.stringify({ expected: answer, question: '' }))
+        return write({ id, result: { stopReason: 'end_turn' } })
+      }
       if (prompt.includes('分析用户选择的需求资料')) {
         let findings = []
         const material = JSON.parse(input)
@@ -703,6 +750,24 @@ function handle(line) {
         return
       }
       if (prompt.includes('仅输出一个 JSON 对象') && prompt.includes('steps')) {
+        if (input.includes('订单取消后 24 小时内完成退款。')) {
+          const marker = process.env.YQM_E2E_ACP_EVENTS + '.requirement-generation-retry'
+          if (!existsSync(marker)) {
+            writeFileSync(marker, 'attempted')
+            delta('本次未生成有效步骤。')
+          } else {
+            delta(
+              JSON.stringify({
+                name: '退款完成时间核对',
+                goal: '订单取消后 24 小时内完成退款。',
+                steps: [
+                  { name: '核对退款状态', phase: 'verify', action: 'text_equals', value: '已退款' }
+                ]
+              })
+            )
+          }
+          return write({ id, result: { stopReason: 'end_turn' } })
+        }
         if (input.includes('导航编排夹具')) {
           const runnable = input.includes('/start') && input.includes('/details')
           const outline = [

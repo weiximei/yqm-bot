@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** Web 工作台外壳：协调全局导航与各独立页面，切换时保留已挂载的工作台。 */
+/** Web 工作台外壳：协调页面和独立于页面布局的全局导航，切换时保留已挂载的工作台。 */
 import {
   computed,
   defineAsyncComponent,
@@ -203,7 +203,6 @@ onMounted(async () => {
 function showPage(target: WorkspacePage): void {
   historyOpen.value = false
   agentHistoryOpen.value = false
-  if (page.value !== target) conversationPanelOpen.value = false
   page.value = target
   if (target === NavigationItem.Agent) agentMounted.value = true
   if (target === NavigationItem.Usage) usageMounted.value = true
@@ -358,17 +357,6 @@ function readSettingsTab(params: URLSearchParams): SettingsTab {
   return settingsCategories.find(({ id }) => id === params.get('section'))?.id ?? SettingsTab.Ai
 }
 
-/** 当前对话侧栏是否需要悬浮导航避让。 */
-const conversationPanelOpen = ref(false)
-/** 右侧导航在宽屏时避让已有侧栏。 */
-const panelOffset = computed(() =>
-  anyHistoryOpen.value
-    ? 'min(480px, calc(100vw - 64px))'
-    : conversationPanelOpen.value
-      ? '400px'
-      : '0px'
-)
-
 /** 定位设置入口或分类，并保存原工作台身份供浏览器返回。
  * @param category 要显示的分类，缺省时保留已选分类。
  */
@@ -405,9 +393,7 @@ function openProfile(): void {
       :data-inset-traffic-lights="insetTrafficLights || undefined"
       :data-testing-window-layout="activeTestingWindowLayout || undefined"
       :data-settings-window-layout="activeSettingsWindowLayout || undefined"
-      :data-dock="preferences.enabled ? preferences.dock : 'compact'"
-      :data-conversation-panel="conversationPanelOpen"
-      :style="{ '--navigation-panel-offset': panelOffset }"
+      :data-compact-navigation="!preferences.enabled || undefined"
     >
       <p
         v-if="desktopNavigationError"
@@ -426,7 +412,6 @@ function openProfile(): void {
         :active="page === NavigationItem.Bot"
         @open-settings="openSettings(SettingsTab.Ai)"
         @handoff="showHandoff"
-        @conversation-panel="conversationPanelOpen = $event"
         @testing-task="openTestingTask"
         @testing-projects="openTestingProjects"
         @testing-settings="openSettings(SettingsTab.Testing)"
@@ -504,46 +489,20 @@ function openProfile(): void {
   min-height: 0;
   min-width: 0;
   overflow: hidden;
-  --workspace-navigation-clearance: 56px;
-  --workspace-start-inset: 0px;
-  padding-inline-start: var(--workspace-start-inset);
 }
 .web-workspace[data-inset-traffic-lights] {
-  --workspace-window-controls-width: max(
-    0px,
-    calc(var(--mygo-titlebar-inset-left, 0px) - var(--workspace-start-inset))
-  );
+  --workspace-window-controls-width: var(--mygo-titlebar-inset-left, 0px);
   --workspace-window-controls-bottom: var(--mygo-titlebar-controls-bottom, 0px);
   --workspace-window-controls-height: var(--mygo-titlebar-height, 0px);
 }
-.web-workspace[data-dock='left'] {
-  --workspace-start-inset: 48px;
-}
-.web-workspace[data-dock='compact'] {
-  --workspace-navigation-clearance: 0px;
-}
-.web-workspace[data-testing-window-layout][data-dock='compact'] {
+.web-workspace[data-testing-window-layout][data-compact-navigation] {
   --testing-compact-navigation-width: 252px;
 }
 .web-workspace:is([data-testing-window-layout], [data-settings-window-layout])
   :deep(.navigation-compact) {
   right: calc(8px + var(--mygo-titlebar-inset-right, 0px));
 }
-@media (max-width: 900px) and (min-width: 641px) {
-  .web-workspace[data-conversation-panel='true'] {
-    --navigation-panel-offset: 0px !important;
-  }
-  .web-workspace[data-conversation-panel='true'] :deep(.navigation-right:not(.navigation-compact)) {
-    visibility: hidden;
-  }
-}
 @media (max-width: 640px) {
-  .web-workspace[data-dock='left'] {
-    --workspace-start-inset: 0px;
-  }
-  .web-workspace {
-    --workspace-navigation-clearance: 0px;
-  }
   .web-workspace[data-testing-window-layout] {
     --testing-compact-navigation-width: 252px;
   }

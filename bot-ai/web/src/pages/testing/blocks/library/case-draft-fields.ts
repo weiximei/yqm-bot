@@ -7,7 +7,8 @@ export const caseDraftFieldLabel: Record<TestCaseDraftField, string> = {
   [TestCaseDraftField.Path]: '页面路径',
   [TestCaseDraftField.Target]: '定位目标',
   [TestCaseDraftField.Expected]: '预期文本',
-  [TestCaseDraftField.Output]: '输出变量'
+  [TestCaseDraftField.Output]: '输出变量',
+  [TestCaseDraftField.Fixture]: '项目夹具文件名'
 }
 
 /** 为同一草稿修订内的已知缺项生成表单键。

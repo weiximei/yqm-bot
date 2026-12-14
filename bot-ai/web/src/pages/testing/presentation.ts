@@ -27,14 +27,15 @@ export enum TestingView {
   /** 自动运行。 */ Automation = 'automation',
   /** 运行历史。 */ History = 'history',
   /** 运行详情和报告。 */ Report = 'report',
-  /** 需求与开发验收。 */ Task = 'task'
+  /** 需求与开发验收。 */ Task = 'task',
+  /** 项目内的需求转测试会话。 */ Requirements = 'requirements'
 }
 
 /** URL 和工作台之间的可恢复步骤。空 ID 表示无目标。 */
 export interface TestingLocation {
   /** 内部视图。 */ view: TestingView
   /** 当前项目。 */ projectId: string
-  /** 报告或开发任务 ID，按视图解释。 */ detailId: string
+  /** 报告、开发任务或需求会话 ID，按视图解释。 */ detailId: string
 }
 
 /** 页面标签与设计稿导航一致。 */
@@ -49,7 +50,8 @@ export const viewLabel: Record<TestingView, string> = {
   [TestingView.Automation]: '自动运行',
   [TestingView.History]: '运行历史',
   [TestingView.Report]: '运行详情与报告',
-  [TestingView.Task]: '开发任务'
+  [TestingView.Task]: '开发任务',
+  [TestingView.Requirements]: '需求转测试'
 }
 
 /** 资产类型在列表、编辑和启动入口中的统一名称。 */
@@ -128,6 +130,7 @@ export const actionLabel: Record<TestAction, string> = {
 export const coverageLabel: Record<TestCoverage, string> = {
   [TestCoverage.Clarify]: '待确认',
   [TestCoverage.Pending]: '正在检查用例',
+  [TestCoverage.Uncovered]: '已确认，待生成',
   [TestCoverage.Existing]: '已有用例覆盖',
   [TestCoverage.Draft]: '建议稿已生成',
   [TestCoverage.Failed]: '生成失败'

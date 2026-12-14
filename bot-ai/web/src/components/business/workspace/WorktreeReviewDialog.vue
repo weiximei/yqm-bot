@@ -1,10 +1,12 @@
 <script setup lang="ts">
 /** 公共 worktree 审查入口。按登记身份检查源项目，在用户确认后才调用合并。
+ * 宽屏审查抽屉停靠在导航下方，窄屏审查和最终合并确认使用模态对话框。
  * 源项目切换与卸载取消浏览器请求。确认后的 Git 结果可重新打开查询。
  * @example
  * <WorktreeReviewDialog :source="selectedWorkspace" :workspaces="workspaces" />
  */
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
+import { useMediaQuery } from '@vueuse/core'
 import { Copy, Terminal } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import {
@@ -70,6 +72,7 @@ const emit = defineEmits<{
 
 /** 当前源允许显示审查入口。 */ const available = ref(false)
 /** 当前窗口是否打开。 */ const open = ref(false)
+/** 760 CSS px 及以下使用全屏审查。 */ const fullScreenReview = useMediaQuery('(max-width: 760px)')
 /** 用户选择的目标身份。 */ const targetId = ref('')
 /** 已读回的审查或合并快照。 */ const review = ref<WorktreeReview>()
 /** 是否正在显示最终确认。 */ const confirming = ref(false)
@@ -376,7 +379,12 @@ watch(
 </script>
 
 <template>
-  <Dialog v-if="available" :open="open" @update:open="toggle">
+  <Dialog
+    v-if="available"
+    :open="open"
+    :modal="confirming || fullScreenReview"
+    @update:open="toggle"
+  >
     <DialogTrigger as-child>
       <slot name="trigger">
         <Button
@@ -398,7 +406,6 @@ watch(
       "
       :overlay-class="confirming ? undefined : 'bg-transparent'"
       :show-close-button="false"
-      data-worktree-review-open
       @escape-key-down="locked && $event.preventDefault()"
       @interact-outside="locked && $event.preventDefault()"
     >
@@ -818,11 +825,15 @@ watch(
 </template>
 
 <style>
+:root {
+  --worktree-review-width: 588px;
+}
 .worktree-review-drawer {
-  inset: 52px 50px 48px auto;
+  inset: 52px 0 48px auto;
+  z-index: 20;
   translate: 0 0 !important;
   animation: none;
-  width: min(588px, calc(100vw - 50px));
+  width: var(--worktree-review-width);
   max-width: none;
   border-radius: 0;
   grid-template-columns: minmax(0, 1fr);
@@ -830,6 +841,7 @@ watch(
 @media (max-width: 760px) {
   .worktree-review-drawer {
     inset: 0;
+    z-index: 50;
     width: 100%;
   }
 }

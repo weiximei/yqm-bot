@@ -207,6 +207,13 @@ func (s *Service) enqueue(ctx context.Context, run Run) (Run, error) {
 	if s.lifetime.Err() != nil || len(s.work) == cap(s.work) {
 		return run, ErrConflict
 	}
+	for _, batch := range run.Batches {
+		for _, source := range batch.DataSources {
+			if source.Kind == DraftDataFixture && source.Environment != "" && source.Environment != run.Start.EnvironmentID {
+				return Run{}, invalid("本轮运行环境与草稿登记的测试夹具环境不匹配")
+			}
+		}
+	}
 	if run.RunnerKind == "" {
 		run.RunnerKind = s.runners.forPlan(run)
 	}

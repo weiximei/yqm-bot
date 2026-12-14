@@ -1,7 +1,7 @@
 /** 离线 Chromium 安装夹具。用例执行仍走真实的 Playwright 浏览器。 */
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
-const { writeFile } = require('node:fs/promises')
+const { appendFile, writeFile } = require('node:fs/promises')
 const { join } = require('node:path')
 const { setTimeout: wait } = require('node:timers/promises')
 const { originalCache, privateCache, crash, playwright } = require('./fixture.json')
@@ -16,7 +16,8 @@ if (require.main === module) {
       fs.realpathSync(process.env.PLAYWRIGHT_BROWSERS_PATH),
       fs.realpathSync(privateCache)
     )
-    await wait(1100)
+    await appendFile(join(privateCache, 'fixture-installations'), 'install\n')
+    await wait(1800)
     await writeFile(join(privateCache, 'fixture-installed'), '')
   }
   install().catch(() => {

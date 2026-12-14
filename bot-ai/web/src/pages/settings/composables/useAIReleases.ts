@@ -45,9 +45,10 @@ export type AIReleaseVersions = Partial<Record<AiProvider, AIReleaseView>>
 
 /** 协调 AI 设置的版本查询和安装。诊断完成后按品牌查询版本，最多等于固定品牌数量。
  * 切出设置取消只读查询，已确认的安装随工作台外壳保持，卸载才释放。
- * @param visible AI 分类是否可见。
+ * @param visible AI 设置或环境检测是否可见。
  * @param diagnostics Go 诊断快照。
  * @param refresh 安装发布后重新检查连接的入口。
+ * @param monitor 环境检测是否需要发现其他页签发起的安装，省略时仅接续已有任务。
  * @returns 版本清单、任务状态及打开、执行和重试操作。
  * @example
  * const releases = useAIReleases(aiVisible, diagnostics, refreshAI)
@@ -56,7 +57,8 @@ export type AIReleaseVersions = Partial<Record<AiProvider, AIReleaseView>>
 export function useAIReleases(
   visible: Readonly<Ref<boolean>>,
   diagnostics: Readonly<Ref<AIInspectionStates>>,
-  refresh: () => Promise<void>
+  refresh: () => Promise<void>,
+  monitor?: Readonly<Ref<boolean>>
 ) {
   /** 仅缓存成功查询结果，诊断失败不假定有更新。 */
   const versions = shallowRef<AIReleaseVersions>({})
@@ -89,7 +91,11 @@ export function useAIReleases(
    * @returns 成功时完成清单复查。
    */
   async function applyOperation(status: ToolOperation): Promise<void> {
-    const prior = task.value
+    const current = task.value
+    const prior =
+      current?.provider === status.provider && current.agentId === status.agent
+        ? current
+        : undefined
     observedOperation = status.id
     const phases = {
       [ToolOperationPhase.Waiting]: AIReleasePhase.Waiting,
@@ -155,26 +161,44 @@ export function useAIReleases(
   }
 
   watch(
-    visible,
-    async (active, _, onCleanup) => {
-      if (!active || task.value) return
+    [visible, () => monitor?.value ?? false],
+    ([active, observing], _, onCleanup) => {
+      if (!active) return
       const controller = new AbortController()
-      onCleanup(() => controller.abort())
-      try {
-        const status = await readToolOperation(AbortSignal.any([life.signal, controller.signal]))
-        if (
-          controller.signal.aborted ||
-          life.signal.aborted ||
-          task.value ||
-          !status ||
-          status.id === observedOperation
-        )
-          return
-        await applyOperation(status)
-        if (installing.value) scheduleTracking(status.id)
-      } catch {
-        // 常规清单请求独立展示离线反馈，下一次打开会尝试恢复任务。
+      let timer: ReturnType<typeof setTimeout> | undefined
+      onCleanup(() => {
+        controller.abort()
+        clearTimeout(timer)
+      })
+      /** 读取其他页签已受理的任务，保护本页尚待确认的选择。
+       * @returns 本轮读取和后续调度已结算。
+       */
+      async function restore(): Promise<void> {
+        const prior = task.value
+        try {
+          if (
+            !installing.value &&
+            prior?.phase !== AIReleasePhase.Loading &&
+            prior?.phase !== AIReleasePhase.Confirm
+          ) {
+            const status = await readToolOperation(controller.signal)
+            if (
+              !controller.signal.aborted &&
+              task.value === prior &&
+              status &&
+              (status.id !== observedOperation || (observing && !prior))
+            ) {
+              await applyOperation(status)
+              if (installing.value) scheduleTracking(status.id)
+            }
+          }
+        } catch {
+          // 常规清单请求独立显示离线反馈，下一次可见时继续查询。
+        } finally {
+          if (observing && !controller.signal.aborted) timer = setTimeout(restore, 3000)
+        }
       }
+      return restore()
     },
     { immediate: true }
   )

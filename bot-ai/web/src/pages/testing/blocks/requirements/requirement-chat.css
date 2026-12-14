@@ -1,0 +1,262 @@
+.requirement-workspace {
+  container: requirement-workspace / inline-size;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  color: var(--foreground);
+  background: var(--background);
+  font-size: 13px;
+}
+@media (min-width: 641px) {
+  .web-workspace:has(> .global-navigation.navigation-right:not(.navigation-compact))
+    .requirement-workspace {
+    --requirement-navigation-end: 48px;
+  }
+  .web-workspace[data-compact-navigation] .requirement-workspace {
+    --requirement-toolbar-end: max(252px, var(--testing-compact-navigation-width, 0px));
+  }
+}
+.requirement-toolbar {
+  display: flex;
+  min-width: 0;
+  min-height: 59px;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-block-end: 1px solid var(--border);
+  padding: 7px 20px;
+  padding-inline-end: max(20px, var(--requirement-toolbar-end, 0px));
+}
+.requirement-heading,
+.requirement-toolbar-actions {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+.requirement-toolbar-actions {
+  justify-content: flex-end;
+}
+.requirement-body {
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+  flex: 1;
+}
+.requirement-conversation {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+}
+.requirement-workspace:not([data-panel-open]) .requirement-conversation {
+  padding-inline-end: var(--requirement-navigation-end, 0px);
+}
+.requirement-conversation[data-welcome] {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.requirement-messages,
+.requirement-composer-wrap {
+  width: min(calc(100% - 48px), 760px);
+  min-width: 0;
+  margin-inline: auto;
+}
+.requirement-welcome {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  margin-block-end: 18px;
+  text-align: center;
+}
+.requirement-welcome h3 {
+  font-size: clamp(21px, 4vw, 28px);
+  font-weight: 700;
+  line-height: 1.45;
+}
+.requirement-welcome p {
+  max-width: 650px;
+  color: var(--muted-foreground);
+  font-size: 14px;
+  line-height: 1.6;
+}
+.requirement-messages {
+  gap: 20px;
+  padding-block: 30px 22px;
+}
+.requirement-user-bubble {
+  width: fit-content;
+  max-width: min(100%, 530px);
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--muted);
+}
+.requirement-symbol {
+  display: inline-grid;
+  flex: none;
+  inline-size: 32px;
+  block-size: 32px;
+  place-items: center;
+  border-radius: 8px;
+  color: var(--muted-foreground);
+  background: var(--hover);
+}
+.requirement-heading .requirement-symbol {
+  inline-size: 30px;
+  block-size: 30px;
+}
+.requirement-welcome .requirement-symbol {
+  inline-size: 44px;
+  block-size: 44px;
+  border-radius: 12px;
+}
+.requirement-question,
+.requirement-point {
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--card);
+}
+.requirement-point {
+  background: var(--background);
+}
+.requirement-point[data-selected] {
+  background: var(--surface);
+}
+.requirement-question:focus-visible,
+.requirement-point:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.requirement-tag {
+  display: inline-flex;
+  border-radius: 5px;
+  align-items: center;
+  padding: 4px 7px;
+  background: var(--secondary);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.requirement-tag[data-point-state='clarify'],
+.requirement-tag[data-result='incomplete'] {
+  color: var(--warning);
+  background: var(--warningBg);
+}
+.requirement-tag[data-result='existing'],
+.requirement-tag[data-result='generating'] {
+  color: var(--info);
+  background: var(--infoBg);
+}
+.requirement-tag[data-point-state='confirmed'],
+.requirement-tag[data-progress='ready'],
+.requirement-tag[data-result='draft'] {
+  color: var(--success);
+  background: var(--successBg);
+}
+.requirement-tag[data-result='failed'] {
+  color: var(--danger);
+  background: var(--dangerBg);
+}
+.requirement-link {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  text-align: start;
+}
+.requirement-link:hover,
+.requirement-link:focus-visible {
+  color: var(--foreground);
+  text-decoration: underline;
+}
+.requirement-composer-wrap {
+  flex: none;
+  padding-block: 8px 12px;
+}
+.requirement-conversation[data-welcome] .requirement-composer-wrap {
+  margin-block: auto;
+  padding-block: 20px 44px;
+}
+.requirement-points {
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  font-size: 13px;
+  background: var(--sidebar);
+}
+.requirement-wide-panel {
+  flex: 0 0 calc(370px + var(--requirement-navigation-end, 0px));
+  padding-inline-end: var(--requirement-navigation-end, 0px);
+  border-inline-start: 1px solid var(--border);
+}
+.requirement-points-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.requirement-show-mobile {
+  display: none;
+}
+@container requirement-workspace (max-width: 900px) {
+  .requirement-wide-panel {
+    flex-basis: calc(clamp(260px, 37%, 370px) + var(--requirement-navigation-end, 0px));
+  }
+  .requirement-toolbar {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+}
+@container requirement-workspace (max-width: 1020px) {
+  .web-workspace[data-compact-navigation] .requirement-toolbar {
+    flex-wrap: wrap;
+    padding-inline-end: 12px;
+  }
+  .web-workspace[data-compact-navigation] .requirement-heading {
+    flex-basis: 100%;
+    padding-inline-end: var(--requirement-toolbar-end, 0px);
+  }
+}
+@container requirement-workspace (max-width: 660px) {
+  .requirement-toolbar-actions {
+    gap: 4px;
+  }
+  .requirement-toolbar-button {
+    gap: 0;
+    min-width: 28px;
+    padding-inline: 6px;
+  }
+  .requirement-toolbar-button > span:not([aria-hidden]) {
+    display: none;
+  }
+}
+@media (max-width: 820px) {
+  .requirement-wide-panel,
+  .requirement-show-desktop {
+    display: none;
+  }
+  .requirement-show-mobile {
+    display: inline-flex;
+  }
+  .requirement-toolbar {
+    padding-inline: 12px;
+  }
+  .requirement-conversation {
+    padding-inline-end: var(--requirement-navigation-end, 0px);
+  }
+  .requirement-messages,
+  .requirement-composer-wrap {
+    width: min(calc(100% - 24px), 760px);
+  }
+}
+@media (max-width: 420px) {
+  .requirement-composer-wrap {
+    padding-block-end: 10px;
+  }
+}

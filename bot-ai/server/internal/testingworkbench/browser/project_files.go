@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/testingworkbench"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/testingworkbench/projectfs"
 )
 
 // loadUploadFixtures 按项目 fixtures 目录预读有限文件，缺失文件由实际执行到的步骤报告。
@@ -21,21 +22,12 @@ func (d *Driver) loadUploadFixtures(run testingworkbench.Run) map[string]uploadF
 	if len(names) == 0 {
 		return nil
 	}
-	project, err := d.files.OpenProject(run.ProjectDirectory, false)
-	if err != nil {
-		return nil
-	}
-	defer project.Close()
-	info, err := project.Lstat("fixtures")
-	if err != nil || !info.IsDir() {
-		return nil
-	}
-	root, err := project.OpenRoot("fixtures")
+	root, err := d.files.OpenFixtures(run.ProjectDirectory)
 	if err != nil {
 		return nil
 	}
 	defer root.Close()
-	const fileLimit = 2 << 20
+	const fileLimit = projectfs.MaxUploadFixtureBytes
 	remaining := 8 << 20
 	files := make(map[string]uploadFixture)
 	for _, name := range names {

@@ -74,6 +74,7 @@ import AgentTabBar, { type AgentTerminalTab } from './blocks/navigation/AgentTab
 import AgentProjectHeader from './blocks/project/AgentProjectHeader.vue'
 import AgentProjectDialog from './blocks/project/AgentProjectDialog.vue'
 import AgentHistoryDrawer from './blocks/history/AgentHistoryDrawer.vue'
+import { verifyWorkspaceFiles, WorkspaceFileOwner } from '@/services/workspace-files'
 import AgentComposer from './blocks/conversation/AgentComposer.vue'
 import AgentConversation from './blocks/conversation/AgentConversation.vue'
 import AgentArtifactPanel from './blocks/conversation/AgentArtifactPanel.vue'
@@ -747,6 +748,8 @@ async function submit(): Promise<void> {
     await hydrateFiles(target)
     if (target.draftAttachments.length && !attachments.value[id]) return
     const files = attachments.value[id] ?? []
+    await verifyWorkspaceFiles({ owner: WorkspaceFileOwner.Agent, id }, files, life.signal)
+    if (life.signal.aborted || currentId.value !== id) return
     const uploads = await Promise.all(files.map((file) => encodeAttachment(file, life.signal)))
     if (life.signal.aborted) return
     const conflict = await send(
@@ -770,6 +773,19 @@ async function submit(): Promise<void> {
         attachments.value[next.id] = files
         choices.value[next.id] = preferences
         permissions.value[next.id] = chosenPermission
+        // 独立检出可能没有原选中的文件，先让草稿卡片标明需要重新选择。
+        try {
+          await verifyWorkspaceFiles(
+            { owner: WorkspaceFileOwner.Agent, id: next.id },
+            files,
+            life.signal
+          )
+        } catch (failure) {
+          if (!life.signal.aborted && currentId.value === next.id)
+            error.value = failure instanceof Error ? failure.message : '无法读取附件'
+          return
+        }
+        if (life.signal.aborted || currentId.value !== next.id) return
         const occupied = await send(
           next,
           original.trim(),
@@ -1463,11 +1479,9 @@ watch([ending, confirmSession], () => {
 }
 @media (min-width: 1280px) {
   :global(
-    body:has([data-worktree-review-open][data-state='open'])
-      .agent-workspace
-      > :not(.agent-titlebar)
+    body:has(.worktree-review-drawer[data-state='open']) .agent-workspace > :not(.agent-titlebar)
   ) {
-    margin-inline-end: 638px;
+    margin-inline-end: var(--worktree-review-width);
   }
 }
 .agent-reading,

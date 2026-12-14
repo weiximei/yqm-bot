@@ -21,6 +21,10 @@ export interface DraftOptions {
   caseAnswers?: TestCaseDraftAnswer[]
   /** 仅本轮跳过项目关联源码。 */
   skipSource?: boolean
+  /** 允许参考已有用例，首次生成默认开启。 */
+  useExisting?: boolean
+  /** 只参考此测试环境允许的文件夹具。 */
+  fixtureEnvironmentId?: string
 }
 
 /** 用户确认的待补环节信息。 */

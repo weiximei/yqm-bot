@@ -18,6 +18,7 @@ import {
 /** 项目仅通过已登记的 UUID 传给服务。 */
 const props = defineProps<{
   /** 省略时显示本机 Git 能力。 */ workspaceId?: string
+  /** 环境检测内定期发现其他页签发起的安装，默认只跟踪在途任务。 */ monitor?: boolean
 }>()
 /** 最近一次对应当前项目的 Git 结果。 */ const view = ref<GitView>()
 /** 单个检查或安装请求正在进行。 */ const busy = ref(false)
@@ -68,14 +69,14 @@ async function refresh(start = false): Promise<void> {
   } finally {
     if (!signal.aborted) {
       busy.value = false
-      if (installing.value) timer = setTimeout(() => refresh(), 2500)
+      if (installing.value || props.monitor) timer = setTimeout(() => refresh(), 2500)
     }
   }
 }
 
 watch(
-  () => props.workspaceId,
-  (_workspaceId, _previous, onCleanup) => {
+  [() => props.workspaceId, () => props.monitor],
+  (_scope, _previous, onCleanup) => {
     const current = new AbortController()
     controller = current
     view.value = undefined

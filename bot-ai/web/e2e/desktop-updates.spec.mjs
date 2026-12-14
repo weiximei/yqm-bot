@@ -53,4 +53,10 @@ test('软件更新独立展示新版说明，并将已检查版本交给原生�
     'value',
     '72'
   )
+  await settings.getByRole('button', { name: '环境检测', exact: true }).click()
+  const desktop = settings.getByRole('region', { name: '桌面软件更新' })
+  await expect(desktop.getByRole('progressbar', { name: '下载进度' })).toHaveAttribute(
+    'value',
+    '72'
+  )
 })

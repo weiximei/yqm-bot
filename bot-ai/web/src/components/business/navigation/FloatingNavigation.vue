@@ -3,7 +3,8 @@
  * 公共窗口内导航：受控 dock / historyOpen，不持有页面或任务状态。
  * history 切换抽屉，appearance / navigation 定位设置分类。
  * compact 为隐藏悬浮栏后的顶部备用布局；Reka 管理焦点和浮层，无组件外监听。
- * 各工作台共用竖向布局，顶部显示 32 px Yqmtoat 原图。横向布局为工作台入口保留空间。
+ * 竖向导航固定在视口侧边，距边缘 8 CSS px，覆盖正文和非模态抽屉。顶部显示 32 CSS px 品牌图。
+ * 窄屏或关闭悬浮栏后使用顶部横向入口。
  * @example
  * <FloatingNavigation :history-open="historyOpen" @select="navigate" />
  */
@@ -141,9 +142,14 @@ function activate(id: NavigationIconName): void {
   background: var(--material-surface);
   backdrop-filter: var(--surface-backdrop);
   box-shadow: var(--navigation-shadow);
+  /* 标志、分隔线和按钮间隙允许点击或滚动下方内容。 */
+  pointer-events: none;
+}
+.global-navigation :deep(button) {
+  pointer-events: auto;
 }
 .navigation-right {
-  right: calc(8px + var(--navigation-panel-offset, 0px));
+  right: 8px;
 }
 .navigation-left {
   left: 8px;

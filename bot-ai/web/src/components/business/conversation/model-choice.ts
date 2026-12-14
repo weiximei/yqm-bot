@@ -1,4 +1,4 @@
-/** Bot 与 Agent 的模型切换器契约。连接和偏好由调用方持有，无共享可变状态。
+/** Bot、Agent 与需求对话的模型切换器契约。连接和偏好由调用方持有，无共享可变状态。
  * @example
  * import type { ModelChoice } from '@/components/business/conversation/model-choice'
  * import { AiProvider } from '@/pages/bot/types'

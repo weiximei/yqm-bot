@@ -153,7 +153,7 @@ for (const platform of ['macOS', 'Windows']) {
     await expect(page.locator('.desktop-titlebar')).toHaveCount(0)
     const toolbar = page.locator('.testing-toolbar')
     await expect(toolbar).toBeVisible()
-    expect(await toolbar.boundingBox()).toMatchObject({ x: 288, y: 0, width: 1072, height: 52 })
+    expect(await toolbar.boundingBox()).toMatchObject({ x: 288, y: 0, width: 1128, height: 52 })
     const sidebar = page.locator('.testing-sidebar')
     const sidebarNav = sidebar.getByRole('navigation', { name: 'AI 测试导航' })
     expect((await sidebarNav.boundingBox()).y).toBe(62)

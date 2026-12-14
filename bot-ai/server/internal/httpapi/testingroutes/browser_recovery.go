@@ -3,6 +3,7 @@ package testingroutes
 import (
 	"net/http"
 
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/httpapi/internal/transport"
 	test "git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/testingworkbench"
 )
 
@@ -12,8 +13,19 @@ type browserRecoveryRetryInput struct {
 	Confirmed bool   `json:"confirmed"` // 用户已明确接受重跑或切换配置。
 }
 
-// registerBrowserRecovery 复用 API 的同源写入校验；修复进度由运行报告的读取接口提供。
+// registerBrowserRecovery 注册共用的本机环境检测和报告恢复入口，写请求沿用同源校验。
 func registerBrowserRecovery(mux *http.ServeMux, s *test.Service) {
+	environment := prefix + "/browser-environment"
+	mux.HandleFunc("GET "+environment, func(w http.ResponseWriter, r *http.Request) {
+		if !transport.RequireToolOrigin(w, r) {
+			return
+		}
+		progress, err := s.BrowserEnvironment(r.Context())
+		respond(w, http.StatusOK, progress, err)
+	})
+	mux.HandleFunc("POST "+environment, writeStatus(http.StatusAccepted, func(r *http.Request, input test.BrowserRecoveryRequest) (test.BrowserRecovery, error) {
+		return s.StartBrowserEnvironment(r.Context(), input.Action)
+	}))
 	path := prefix + "/runs/{id}/browser-recovery"
 	mux.HandleFunc("POST "+path, writeStatus(http.StatusAccepted, func(r *http.Request, request test.BrowserRecoveryRequest) (test.BrowserRecovery, error) {
 		return s.StartBrowserRecovery(r.Context(), r.PathValue("id"), request)

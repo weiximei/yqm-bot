@@ -359,7 +359,7 @@ func (chat *ChatService) start(ctx context.Context, botID string, input TurnInpu
 				return ai.ErrUnavailable
 			}
 			if selected := input.Preferences; selected != nil {
-				if model == nil || !validModelID(model.Mode(), selected.Model) {
+				if model == nil || !ai.ValidModelID(model.Mode(), selected.Model) {
 					return fmt.Errorf("%w: 当前连接不支持该模型或思考等级", bot.ErrInput)
 				}
 				model, err = chat.runtime.ApplyPreferences(model, *selected)

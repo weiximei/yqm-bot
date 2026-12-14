@@ -68,6 +68,14 @@ onUnmounted(() => clearInterval(timer))
           <dd>{{ generation.options.skipSource ? '已跳过' : '已选用' }}</dd>
         </div>
         <div>
+          <dt>关联已有用例</dt>
+          <dd>{{ generation.options.useExisting === false ? '已关闭' : '已开启' }}</dd>
+        </div>
+        <div>
+          <dt>夹具参考环境</dt>
+          <dd>{{ environment || '通用夹具' }}</dd>
+        </div>
+        <div>
           <dt>页面定位参考</dt>
           <dd class="wrap-anywhere">
             {{
