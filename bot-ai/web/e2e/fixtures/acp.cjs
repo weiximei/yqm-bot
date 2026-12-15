@@ -369,6 +369,46 @@ function handle(line) {
       const prompt = params.prompt[0].text
       const messages = promptMessages(prompt)
       const input = messages.at(-1)?.content ?? prompt
+      if (prompt.includes('你是当前群聊的负责人。')) {
+        const { message, history = [], members } = JSON.parse(input)
+        const research = members.find(({ name }) => name === '研究助手')
+        const writer = members.find(({ name }) => name === '写作伙伴')
+        let decision
+        if (message === '你们是不是很厉害？') {
+          decision = { action: 'answer', reply: '得看你想做什么。我们可以先聊聊你的想法。' }
+        } else if (message === '你们可以帮我做什么事情啊') {
+          decision = {
+            action: 'answer',
+            reply: `群里有 ${research.name}，可以${research.purpose}；也有${writer.name}，可以${writer.purpose}。`
+          }
+        } else if (message === '请帮我处理一下') {
+          decision = { action: 'clarify', reply: '你想先做竞品对比，还是准备一份产品文案？' }
+        } else if (message === '先做前者吧') {
+          const hasQuestion = history.some(
+            ({ role, content }) =>
+              role === 'assistant' && content.includes('你想先做竞品对比，还是准备一份产品文案？')
+          )
+          decision = hasQuestion
+            ? { action: 'assign', steps: [{ memberId: research.id, task: '进行竞品对比' }] }
+            : { action: 'clarify', reply: '你指的是哪件事？' }
+        } else if (message.includes('最后继续调研')) {
+          decision = { action: 'assign', steps: [{ memberId: 'out-of-group', task: '无效分工' }] }
+        } else if (message.startsWith('先对比竞品，再写一段产品文案')) {
+          decision = {
+            action: 'assign',
+            steps: [
+              { memberId: research.id, task: '先对比竞品' },
+              { memberId: writer.id, task: '写一段产品文案' }
+            ]
+          }
+        } else if (message.includes('用于核对不完整的目标')) {
+          decision = { action: 'assign', steps: [{ memberId: research.id, task: message }] }
+        } else {
+          decision = { action: 'clarify', reply: '你想让我安排什么？' }
+        }
+        delta(JSON.stringify(decision))
+        return write({ id, result: { stopReason: 'end_turn' } })
+      }
       if (prompt.includes('你是工作台浏览器诊断助手')) {
         const diagnostic = JSON.parse(input)
         const safe =

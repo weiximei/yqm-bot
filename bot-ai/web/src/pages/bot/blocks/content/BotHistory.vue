@@ -130,6 +130,7 @@ import BotMessageImages from './BotMessageImages.vue'
 import BotMessageSourceBar from './BotMessageSource.vue'
 import BotUserMessageBubble from './BotUserMessageBubble.vue'
 import BotReplyProgress from './BotReplyProgress.vue'
+import BotThinkingIndicator from './BotThinkingIndicator.vue'
 import BotRecoveryCard from './BotRecoveryCard.vue'
 import BotResultCard from './BotResultCard.vue'
 import BotPermissionCard from './BotPermissionCard.vue'
@@ -377,16 +378,12 @@ async function sendInTaskWorktree(item: Workspace): Promise<void> {
     taskIsolation.value = undefined
     const input = { ...requested.input, worktreeId: item.id, id: crypto.randomUUID() }
     if (requested.queued) {
-      pendingGroupTurns.value = pendingGroupTurns.value.filter(
-        (value) => value.input.id !== requested.queued?.input.id
-      )
-      if (requested.queued.files.length)
-        sendingImages.value = new Map(sendingImages.value).set(input.id, requested.queued.files)
+      await sendGroupTurn({ ...requested.queued, input }, requested.queued.input.id)
     } else {
       pendingWorktree.value = item
       unconfirmed = input
+      await runChat(input)
     }
-    await runChat(input, requested.queued && { ...requested.queued, input })
     return
   }
   pendingWorktree.value = item
@@ -469,25 +466,31 @@ const memberIds = ref<string[]>([])
 const audience = ref<ChatAudience>()
 /** 当前窗口仍有等待确认或执行中的请求。 */
 const sending = computed(() => chatChannels.value.size > 0)
-/** 尚不能独立执行的群消息在窗口中等待。 */
+/** 群消息在服务确认前的窗口快照，排队和重试沿用同一发送身份。 */
 interface PendingGroupTurn {
-  /** 已确认的下一条发送内容及幂等身份。 */ input: ChatInput
+  /** 用户确认的发送内容及幂等身份。 */ input: ChatInput
   /** 用户选择的公开引用摘要。 */ quote?: BotMessageQuote
-  /** 等待发送期间保留这些已上传原图。 */ files: File[]
+  /** 等待受理期间保留这些已上传原图。 */ files: File[]
   /** 受理后可直接展示的图片摘要。 */ images: BotImage[]
+  /** 浏览器接纳此次发送的时间，Unix 毫秒。 */ submittedAt: number
+  /** 首次发送未确认时等待用户手动重试。 */ needsRetry?: boolean
 }
 /** 一个群对话最多在本窗口暂存六条后续消息。 */
 const pendingGroupLimit = 6
 /** 尚未提交到 Go 的本窗口群消息队列。 */
 const pendingGroupTurns = shallowRef<PendingGroupTurn[]>([])
-/** 从等待列表取出但仍需保留预传图片的请求。 */
-const sendingImages = shallowRef<ReadonlyMap<string, File[]>>(new Map())
+/** 重分配复用对话里的原消息，队列只显示对应的操作状态。 */
+const queuedReassignments = computed(() =>
+  pendingGroupTurns.value.filter(({ input }) => input.groupSourceId)
+)
+/** 当前请求持有的群消息快照，结算后释放预传图片。 */
+const sendingGroupTurns = shallowRef<ReadonlyMap<string, PendingGroupTurn>>(new Map())
 /** 图片生命周期覆盖当前草稿、已经排队和正在确认提交的草稿。 */
 const keptImageFiles = computed(() => [
   ...new Set([
     ...attachments.value,
     ...pendingGroupTurns.value.flatMap((item) => item.files),
-    ...[...sendingImages.value.values()].flat()
+    ...[...sendingGroupTurns.value.values()].flatMap((item) => item.files)
   ])
 ])
 /** 由当前会话管理图片预上传，干净离开时释放暂存。 */
@@ -500,6 +503,8 @@ const requiresGroupMember = ref(false)
 const stoppingGroup = ref(false)
 /** 按请求管理各轮停止控制的生命周期。 */
 const chatChannels = shallowRef<ReadonlyMap<string, AbortController>>(new Map())
+/** 已提交且尚无可展示回复的轮次，按请求身份保留选定的群成员。 */
+const awaitingOutput = shallowRef<ReadonlyMap<string, ChatInput>>(new Map())
 /** 已请求停止的回复，在原流确认终态前显示正在停止。 */
 const stopping = shallowRef<ReadonlySet<string>>(new Set())
 /** 控制请求的失败只属于当时的回复，流确认终态后不再显示。 */
@@ -525,6 +530,7 @@ interface LiveTurn {
   /** 浏览器收到受理回执的 Unix 毫秒。 */ startedAt: number
   /** Go 确认的成员位置及独立正文。 */ replies: LiveReply[]
   /** 自动群聊的可见负责人记录。 */ dispatch?: GroupDispatch
+  /** 首次显示正文、执行细节或结算后保持为 true，期间不回退到等待行。 */ hasOutput: boolean
 }
 /** 以请求身份分开维护各条流，成员与原消息始终属于各自轮次。 */
 const streams = shallowRef<ReadonlyMap<string, LiveTurn>>(new Map())
@@ -553,7 +559,9 @@ function settleLiveReply(reply: LiveReply, state: BotTurnState): LiveReply {
 /** 当前历史页的时间基准，导入时无时间的记录省略日期行。 */
 const transcriptTime = computed(
   () =>
-    page.value.messages.find((message) => message.sentAt)?.sentAt ?? liveTurns.value[0]?.startedAt
+    page.value.messages.find((message) => message.sentAt)?.sentAt ??
+    liveTurns.value[0]?.startedAt ??
+    localGroupTurns.value[0]?.local.submittedAt
 )
 /** 当前对话尚未归档的流，用 SQLite 公布的消息顺序排列。 */
 const liveTurns = computed(() =>
@@ -563,6 +571,29 @@ const liveTurns = computed(() =>
 )
 /** 首轮受理后即可定位该会话，历史读回前使用流返回的 ID。 */
 const currentThread = computed(() => thread.value || liveTurns.value[0]?.conversationId || '')
+/** 每个提交轮次最多显示一行，指定成员用其头像，其余群消息使用群头像组合。 */
+const thinkingTurns = computed(() =>
+  [...awaitingOutput.value].flatMap(([id, input]) => {
+    const turn = streams.value.get(id)
+    const conversationId = turn?.conversationId || input.conversationId
+    if (conversationId && currentThread.value && conversationId !== currentThread.value) return []
+    const replies = turn?.replies ?? []
+    const speaker = replies.length === 1 ? replies[0]?.speaker : undefined
+    const memberId = speaker?.id || (input.memberIds?.length === 1 ? input.memberIds[0] : undefined)
+    const kind = speakerAvatar(memberId, speaker?.avatar ?? '')
+    return [
+      {
+        id,
+        kind,
+        group:
+          props.bot.kind === BotKind.Group && !kind
+            ? props.members.map((member) => member.avatar)
+            : [],
+        stopping: !!turn?.dispatch && stoppingGroup.value
+      }
+    ]
+  })
+)
 /** 当前可见 Bot 对话按原用户消息索引的测试提案与读取状态。 */
 const { runs: testingRuns, stale: staleTestingRuns } = useConversationRuns(
   TestSource.Bot,
@@ -613,7 +644,23 @@ function cliCommandKey(conversation: string, target: PermissionTarget): string {
 const liveGroup = computed(() =>
   liveTurns.value.find((turn) => turn.dispatch && chatChannels.value.has(turn.id))
 )
-/** 受理但尚未归档的流与普通历史共用一条按序排列的消息列表。 */
+/** 发送中与排队的本地气泡。Go 受理或历史读回后复用同一消息 ID。 */
+const localGroupTurns = computed(() => {
+  const saved = new Set(page.value.messages.map((message) => message.id))
+  return [
+    ...[...sendingGroupTurns.value.values()].map((local) => ({ local, queued: false })),
+    ...pendingGroupTurns.value.map((local) => ({ local, queued: true }))
+  ]
+    .filter(
+      ({ local: { input } }) =>
+        !input.groupSourceId &&
+        (!input.conversationId || input.conversationId === currentThread.value) &&
+        !streams.value.has(input.id) &&
+        !saved.has(input.id + ':user')
+    )
+    .sort((left, right) => left.local.submittedAt - right.local.submittedAt)
+})
+/** 历史、实时回复与尚未受理的群消息共用一条消息列表。 */
 const transcript = computed(() => {
   const owned = new Set(
     liveTurns.value.flatMap((turn) => [
@@ -628,13 +675,25 @@ const transcript = computed(() => {
         key: message.id,
         sequence: message.sequence,
         message,
-        live: undefined
+        live: undefined,
+        local: undefined,
+        queued: false
       })),
     ...liveTurns.value.map((live) => ({
       key: live.id,
       sequence: live.firstSequence ?? Number.MAX_SAFE_INTEGER,
       message: undefined,
-      live
+      live,
+      local: undefined,
+      queued: false
+    })),
+    ...localGroupTurns.value.map(({ local, queued }) => ({
+      key: local.input.id,
+      sequence: Number.MAX_SAFE_INTEGER,
+      message: undefined,
+      live: undefined,
+      local,
+      queued
     }))
   ].sort((left, right) => left.sequence - right.sequence)
 })
@@ -703,7 +762,7 @@ async function read(load: () => Promise<void>): Promise<void> {
   }
 }
 
-/** 清理已受理的草稿正文及 @ 选择。 */
+/** 清理已转交给发送流程的草稿正文及 @ 选择。 */
 function clearDraft(): void {
   pendingWorktree.value = undefined
   draft.value = ''
@@ -1275,7 +1334,12 @@ async function stopReply(reply: LiveReply): Promise<void> {
  * @returns 当前窗口允许立即发给独立成员。
  */
 function canSendInParallel(targets?: readonly string[], audience?: ChatAudience): boolean {
-  if (chatChannels.value.size >= 4 || pendingGroupTurns.value.length) return false
+  if (
+    chatChannels.value.size >= 4 ||
+    pendingGroupTurns.value.length ||
+    liveTurns.value.length !== chatChannels.value.size
+  )
+    return false
   if (audience === ChatAudience.Auto) return !liveGroup.value
   const target = targets?.[0]
   return (
@@ -1291,9 +1355,13 @@ function canSendInParallel(targets?: readonly string[], audience?: ChatAudience)
   )
 }
 
-/** 受理回执到达后允许编辑下一条群消息，避免未确认的请求覆盖当前草稿。 */
+/** 群消息由本地快照或 Go 回复接管后，输入区可以编辑下一条。 */
 const canEditWhileSending = computed(
-  () => props.bot.kind === BotKind.Group && liveTurns.value.length === chatChannels.value.size
+  () =>
+    props.bot.kind === BotKind.Group &&
+    [...chatChannels.value.keys()].every(
+      (id) => sendingGroupTurns.value.has(id) || streams.value.has(id)
+    )
 )
 
 /** 提交到当前会话，按 Go 的受理、文本和终态事件更新界面。
@@ -1404,32 +1472,61 @@ async function submitChat(): Promise<void> {
           memberIds: targets,
           audience: selectedAudience
         }
-  if (
-    group &&
-    (pendingGroupTurns.value.length ||
-      (sending.value && !canSendInParallel(targets, selectedAudience)))
-  ) {
-    pendingGroupTurns.value = [
-      ...pendingGroupTurns.value,
-      { input, quote: draftQuote.value, files: imageFiles, images }
-    ]
+  if (group) {
+    const submission: PendingGroupTurn = {
+      input,
+      quote: draftQuote.value,
+      files: imageFiles,
+      images,
+      submittedAt: Date.now()
+    }
+    const queue =
+      pendingGroupTurns.value.length > 0 ||
+      (sending.value && !canSendInParallel(targets, selectedAudience))
+    if (queue) pendingGroupTurns.value = [...pendingGroupTurns.value, submission]
+    const request = queue ? undefined : sendGroupTurn(submission)
     clearDraft()
-    await drainGroupTurns()
+    await Promise.all([
+      request ?? drainGroupTurns(),
+      nextTick(() => {
+        if (props.visible && !lifetime.signal.aborted) messageScrolling.scrollToEnd()
+      })
+    ])
   } else {
     unconfirmed = input
     await runChat(input)
   }
 }
 
-/** 依次提交已排队的群消息。前一轮读回后才取下一项，并保留因连接故障尚未确认的发送。 */
-async function drainGroupTurns(): Promise<void> {
+/** 让发送中的快照接管正文和图片后，再从窗口队列移走待发项。
+ * @param submission 这次发送持有的原消息快照。
+ * @param queuedId 已排队的消息身份，重新选工作区时可能不同于本次请求。
+ * @returns Go 消息流结算并刷新历史后结束。
+ */
+async function sendGroupTurn(submission: PendingGroupTurn, queuedId?: string): Promise<void> {
+  const { input } = submission
+  sendingGroupTurns.value = new Map(sendingGroupTurns.value).set(input.id, submission)
+  if (queuedId) removePendingGroupTurn(queuedId)
+  await runChat(input, submission)
+}
+
+/** 前一轮读回后依次提交队列中的消息，未确认的发送等待手动重试。
+ * @param retry 用户点击「继续发送」时为 true。
+ * @returns 本次取出的群消息完成发送和历史刷新。
+ */
+async function drainGroupTurns(retry = false): Promise<void> {
   if (sending.value || preparingInput.value || error.value || lifetime.signal.aborted) return
   const next = pendingGroupTurns.value[0]
-  if (!next || (next.input.conversationId && next.input.conversationId !== thread.value)) return
-  if (next.files.length)
-    sendingImages.value = new Map(sendingImages.value).set(next.input.id, next.files)
-  pendingGroupTurns.value = pendingGroupTurns.value.slice(1)
-  await runChat({ ...next.input, conversationId: thread.value }, next)
+  if (
+    !next ||
+    (next.needsRetry && !retry) ||
+    (next.input.conversationId && next.input.conversationId !== thread.value)
+  )
+    return
+  await sendGroupTurn(
+    { ...next, input: { ...next.input, conversationId: thread.value } },
+    next.input.id
+  )
 }
 
 /** 用户在本机还未发出该请求时可取消排队。
@@ -1656,7 +1753,7 @@ async function prepareFollowup(message: BotHistoryMessage): Promise<void> {
 
 /** 发送用户确认的正文，处理流式展示、停止与持久化结果。
  * @param input Go 请求使用的消息身份。
- * @param queued 已从窗口队列取出的消息，普通发送省略。
+ * @param queued 群消息的本地提交快照，单聊或重新接入省略。
  * @param resume 通过只读 GET 接入原轮次，保留当前输入草稿。
  * @returns 本轮结束并重读持久化结果后返回。
  */
@@ -1671,12 +1768,29 @@ async function runChat(input: ChatInput, queued?: PendingGroupTurn, resume = fal
     })
   const channel = new AbortController()
   chatChannels.value = new Map(chatChannels.value).set(input.id, channel)
+  awaitingOutput.value = new Map(awaitingOutput.value).set(input.id, input)
   sendError.value = ''
-  /** 更新单条轮次后通知 Vue，避免覆盖同时到达的其他流。
-   * @param turn 当前请求的最新状态。
+  /** 移除当前请求的等待行，其他并行请求仍独立显示。 */
+  function clearThinking(): void {
+    if (!awaitingOutput.value.has(input.id)) return
+    const remaining = new Map(awaitingOutput.value)
+    remaining.delete(input.id)
+    awaitingOutput.value = remaining
+  }
+  /** 更新单条轮次，只有可渲染内容或服务确认的终态才切换到消息区。
+   * @param turn 当前请求的最新状态，首次切换后继续沿用消息区。
    */
   const update = (turn: LiveTurn): void => {
-    streams.value = new Map(streams.value).set(input.id, turn)
+    const dispatch = turn.dispatch
+    const hasOutput =
+      turn.hasOutput ||
+      !!(
+        dispatch &&
+        (dispatch.phase !== GroupPhase.Routing || dispatch.steps.length || dispatch.reason)
+      ) ||
+      turn.replies.some(replyHasOutput)
+    streams.value = new Map(streams.value).set(input.id, { ...turn, hasOutput })
+    if (hasOutput) clearThinking()
   }
   let activeThread = conversationId
   let multiple = false
@@ -1701,9 +1815,11 @@ async function runChat(input: ChatInput, queued?: PendingGroupTurn, resume = fal
         dispatched = !!event.dispatch
         activeThread = event.conversationId
         windowState.visit(activeThread)
-        const quote =
-          queued?.quote ??
-          (draftQuote.value?.id === input.quotedMessageId ? draftQuote.value : undefined)
+        const quote = queued
+          ? queued.quote
+          : draftQuote.value?.id === input.quotedMessageId
+            ? draftQuote.value
+            : undefined
         if (!resume && !queued && !input.groupRetryReplyId) clearDraft()
         if (input.groupRetryReplyId) unconfirmed = undefined
         createError.value = ''
@@ -1720,7 +1836,8 @@ async function runChat(input: ChatInput, queued?: PendingGroupTurn, resume = fal
           images,
           quote,
           dispatch: event.dispatch,
-          startedAt: Date.now(),
+          hasOutput: false,
+          startedAt: queued?.submittedAt ?? Date.now(),
           replies: (
             event.replies ??
             (event.speaker ? [{ id: input.id + ':assistant', speaker: event.speaker }] : [])
@@ -1743,6 +1860,7 @@ async function runChat(input: ChatInput, queued?: PendingGroupTurn, resume = fal
           memberFailed = true
         update({
           ...current,
+          hasOutput: current.hasOutput || event.kind === ChatEventKind.Finished,
           dispatch:
             event.kind === ChatEventKind.Finished
               ? (event.dispatch ?? current.dispatch)
@@ -1793,6 +1911,7 @@ async function runChat(input: ChatInput, queued?: PendingGroupTurn, resume = fal
   } finally {
     channel.abort()
     if (!lifetime.signal.aborted) {
+      clearThinking()
       settlingHistory = settlingHistory.then(async () => {
         if (lifetime.signal.aborted) return
         await loadHistory(activeThread)
@@ -1817,12 +1936,12 @@ async function runChat(input: ChatInput, queued?: PendingGroupTurn, resume = fal
           queued &&
           !page.value.messages.some((message) => message.id === input.id + ':user')
         ) {
-          pendingGroupTurns.value = [queued, ...pendingGroupTurns.value]
+          pendingGroupTurns.value = [{ ...queued, needsRetry: true }, ...pendingGroupTurns.value]
         }
-        if (sendingImages.value.has(input.id)) {
-          const remainingImages = new Map(sendingImages.value)
-          remainingImages.delete(input.id)
-          sendingImages.value = remainingImages
+        if (queued) {
+          const submissions = new Map(sendingGroupTurns.value)
+          submissions.delete(input.id)
+          sendingGroupTurns.value = submissions
         }
       })
       await settlingHistory
@@ -1830,6 +1949,34 @@ async function runChat(input: ChatInput, queued?: PendingGroupTurn, resume = fal
       if (settled) await drainGroupTurns()
     }
   }
+}
+
+/** 识别消息区真正可展示的回复内容。连接、命令目录和开始生成回执不会切换等待行。
+ * @param reply 当前回复的正文、原生事件投影和执行状态。
+ * @returns 有正文、可操作控件、执行细节或真实终态时为 true。
+ */
+function replyHasOutput(reply: LiveReply): boolean {
+  const native = reply.native
+  return (
+    (reply.state !== BotTurnState.Running && reply.state !== BotTurnState.Queued) ||
+    !!(
+      reply.text.trim() ||
+      native?.question ||
+      native?.steering ||
+      native?.plan?.length ||
+      native?.notices?.length ||
+      native?.executionRecords?.length ||
+      native?.instructions?.length
+    )
+  )
+}
+
+/** 群聊区分成员停止按钮，单聊沿用原消息区的可访问名称。
+ * @param reply 按钮所属的回复。
+ * @returns 当前回复的停止按钮标签。
+ */
+function replyStopLabel(reply: LiveReply): string {
+  return props.bot.kind === BotKind.Group ? '停止 ' + reply.speaker.name + ' 的回复' : '停止生成'
 }
 
 /** 为历史和正在生成的助手回复使用当前头像；群聊无法按 ID 匹配成员时保留原头像。
@@ -2149,7 +2296,7 @@ onScopeDispose(() => {
             <p v-if="transcriptTime" class="text-center text-[11px] leading-[18px] text-dim">
               {{ formatActivity(transcriptTime, true) }}
             </p>
-            <template v-for="{ key, message, live } in transcript" :key="key">
+            <template v-for="{ key, message, live, local, queued } in transcript" :key="key">
               <template v-if="message">
                 <MessageScrollerItem
                   as-child
@@ -2369,33 +2516,58 @@ onScopeDispose(() => {
                   @assign="assignGroupSource(message.source)"
                 />
               </template>
-              <template v-else-if="live">
-                <MessageScrollerItem
-                  v-if="!live.sourceId"
-                  as-child
-                  :message-id="sourceFor(live).id"
-                >
+              <template v-else-if="live || local">
+                <MessageScrollerItem v-if="!live?.sourceId" as-child :message-id="key + ':user'">
                   <Message
                     as="article"
                     align="end"
                     class="bot-history-message bot-history-user"
-                    :class="{ 'bot-history-highlight': highlightedMessage === sourceFor(live).id }"
+                    :class="{ 'bot-history-highlight': highlightedMessage === key + ':user' }"
                     tabindex="-1"
                     aria-label="你"
                   >
                     <MessageContent class="bot-message-content gap-0">
                       <BotUserMessageBubble
-                        :body="live.input"
+                        :body="live?.input ?? local?.input.text ?? ''"
                         :bot-id="bot.id"
-                        :quote="live.quote"
-                        :images="live.images"
+                        :quote="live?.quote ?? local?.quote"
+                        :images="live?.images"
                         @locate="locateSource"
                       />
+                      <div v-if="local?.files.length" class="mt-1 flex flex-wrap justify-end gap-2">
+                        <img
+                          v-for="(file, index) in local.files"
+                          :key="local.images[index]?.id ?? index"
+                          :src="imageDrafts.entries.get(file)?.preview"
+                          :alt="file.name"
+                          class="h-24 max-w-40 rounded-md border border-border object-cover"
+                        />
+                      </div>
+                      <div v-if="local" class="flex min-h-6 items-center justify-end gap-2 text-xs">
+                        <span
+                          :class="
+                            local.needsRetry && queued ? 'text-danger' : 'text-muted-foreground'
+                          "
+                        >
+                          {{ queued ? (local.needsRetry ? '待重试' : '已排队') : '发送中…' }}
+                        </span>
+                        <Button
+                          v-if="queued"
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          class="h-6"
+                          @click="removePendingGroupTurn(local.input.id)"
+                          >{{ local.needsRetry ? '移除未确认消息' : '取消排队' }}</Button
+                        >
+                      </div>
                     </MessageContent>
                   </Message>
                 </MessageScrollerItem>
+              </template>
+              <template v-if="live">
                 <BotGroupDispatch
-                  v-if="live.dispatch"
+                  v-if="live.hasOutput && live.dispatch"
                   :dispatch="live.dispatch"
                   :timestamp="live.startedAt"
                   :retry="!!live.retryOf"
@@ -2408,7 +2580,7 @@ onScopeDispose(() => {
                 >
                   <Message
                     as="article"
-                    v-show="!live.dispatch || reply.startedAt || !!reply.text"
+                    v-show="live.hasOutput && (!live.dispatch || reply.startedAt || !!reply.text)"
                     class="bot-history-message"
                     :aria-label="reply.speaker.name"
                     :data-speaker-id="reply.speaker.id"
@@ -2443,11 +2615,7 @@ onScopeDispose(() => {
                       <BotReplyProgress
                         v-if="reply.state === BotTurnState.Running"
                         :can-stop="chatChannels.has(live.id)"
-                        :stop-label="
-                          bot.kind === BotKind.Group
-                            ? '停止 ' + reply.speaker.name + ' 的回复'
-                            : '停止生成'
-                        "
+                        :stop-label="replyStopLabel(reply)"
                         :stopping="stopping.has(reply.id)"
                         :waiting="!!reply.native?.question"
                         @stop="stopReply(reply)"
@@ -2499,7 +2667,7 @@ onScopeDispose(() => {
                   </Message>
                 </MessageScrollerItem>
                 <BotGroupDispatch
-                  v-if="live.dispatch && showGroupConclusion(live.dispatch)"
+                  v-if="live.hasOutput && live.dispatch && showGroupConclusion(live.dispatch)"
                   :dispatch="live.dispatch"
                   conclusion
                   :retry="!!live.retryOf"
@@ -2536,17 +2704,17 @@ onScopeDispose(() => {
         {{ followupNotice }}
       </p>
       <section
-        v-if="pendingGroupTurns.length"
+        v-if="queuedReassignments.length"
         class="bot-reading-column grid max-h-40 gap-1 overflow-y-auto border-l border-border pl-2 text-xs"
-        aria-label="待发送群消息"
+        aria-label="待提交的重新分配"
       >
         <div
-          v-for="item in pendingGroupTurns"
+          v-for="item in queuedReassignments"
           :key="item.input.id"
           class="flex min-w-0 items-center gap-2"
         >
-          <span class="shrink-0 text-warning">已排队</span>
-          <span class="min-w-0 flex-1 truncate text-muted-foreground">{{ item.input.text }}</span>
+          <span class="shrink-0 text-warning">{{ item.needsRetry ? '待重试' : '已排队' }}</span>
+          <span class="min-w-0 flex-1 truncate text-muted-foreground">重新分配原消息</span>
           <Button
             type="button"
             size="sm"
@@ -2556,16 +2724,23 @@ onScopeDispose(() => {
             >取消排队</Button
           >
         </div>
-        <Button
-          v-if="!sending"
-          size="sm"
-          variant="outline"
-          type="button"
-          class="h-7 justify-self-start"
-          @click="drainGroupTurns"
+      </section>
+      <div v-if="pendingGroupTurns.length && !sending" class="bot-reading-column flex justify-end">
+        <Button size="sm" variant="outline" type="button" class="h-7" @click="drainGroupTurns(true)"
           >继续发送</Button
         >
-      </section>
+      </div>
+      <div v-if="visible && thinkingTurns.length" class="bot-reading-column">
+        <BotThinkingIndicator
+          v-for="turn in thinkingTurns"
+          :key="turn.id"
+          :stopping="turn.stopping"
+        >
+          <template #avatar>
+            <BotAvatar :kind="turn.kind" :group="turn.group" :size="16" />
+          </template>
+        </BotThinkingIndicator>
+      </div>
       <BotComposer
         v-if="visible"
         ref="composer"

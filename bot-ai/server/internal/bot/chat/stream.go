@@ -141,7 +141,7 @@ func (chat *ChatService) Send(ctx context.Context, botID string, input TurnInput
 		return ErrChatBusy
 	}
 	defer releaseSlot()
-	snapshot, err := chat.start(ctx, botID, input, targets)
+	snapshot, err := chat.start(ctx, botID, input, targets, group.Decision{})
 	if err != nil {
 		return err
 	}

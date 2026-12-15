@@ -45,7 +45,14 @@ func (chat *ChatService) sendAutomaticGroup(requestCtx context.Context, botID st
 	if len(targets) > 4 {
 		return fmt.Errorf("%w: 一次重新安排最多选择四位成员", bot.ErrInput)
 	}
-	snapshot, err := chat.start(ctx, botID, input, targets)
+	var decision group.Decision
+	if len(targets) == 0 && input.GroupRetryReplyID == "" {
+		decision, err = chat.planGroup(ctx, botID, &input)
+		if err != nil {
+			return err
+		}
+	}
+	snapshot, err := chat.start(ctx, botID, input, targets, decision)
 	if err != nil {
 		return err
 	}
@@ -78,6 +85,9 @@ func (chat *ChatService) sendAutomaticGroup(requestCtx context.Context, botID st
 	state := TurnFailed
 	if err == nil && len(snapshot.replies) != 0 {
 		state, err = chat.runGroupSteps(runCtx, botID, input.ID, snapshot, emit)
+	} else if snapshot.dispatch.Phase == conversation.GroupAnswered || snapshot.dispatch.Phase == conversation.GroupNeedsGoal {
+		// 负责人已经给出本轮答复，无需等待成员执行或核对交付。
+		state = TurnCompleted
 	}
 	if runCtx.Err() != nil || err != nil {
 		state = TurnInterrupted

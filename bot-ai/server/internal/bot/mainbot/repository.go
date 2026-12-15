@@ -54,11 +54,22 @@ func (r Repository) rename(ctx context.Context, name string, revision int) error
 	return err
 }
 
-// accept 先持久化一次用户提交。启动前失败的记录使用同一次身份继续。
+// storedTurn 在公开轮次快照旁保留选中的模型，用于跨重启请求去重。
+type storedTurn struct {
+	Turn
+	// Model 是首次受理的本轮模型选择，旧快照省略。
+	Model *ModelSelection `json:"modelSelection,omitempty"`
+}
+
+// accept 先持久化一次用户提交，重复身份须保持目标、正文及模型选择一致。
 func (r Repository) accept(ctx context.Context, input Input) (bool, error) {
+	snapshot, err := json.Marshal(storedTurn{Model: input.Model})
+	if err != nil {
+		return false, err
+	}
 	now := time.Now().UnixMilli()
 	result, err := r.db.ExecContext(ctx, `INSERT INTO main_bot_turns(id,body,target_id,conversation_id,new_conversation,snapshot,phase,create_time,update_time)
-		VALUES(?,?,?,?,?, '{}',?,?,?) ON CONFLICT(id) DO NOTHING`, input.ID, input.Text, input.TargetID, input.ConversationID, input.NewConversation, Queued, now, now)
+		VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`, input.ID, input.Text, input.TargetID, input.ConversationID, input.NewConversation, string(snapshot), Queued, now, now)
 	if err != nil {
 		return false, err
 	}
@@ -67,17 +78,25 @@ func (r Repository) accept(ctx context.Context, input Input) (bool, error) {
 		return count != 0, err
 	}
 	var prior Input
-	err = r.db.QueryRowContext(ctx, "SELECT body,target_id,conversation_id,new_conversation FROM main_bot_turns WHERE id=?", input.ID).
-		Scan(&prior.Text, &prior.TargetID, &prior.ConversationID, &prior.NewConversation)
-	if err == nil && (input.Text != prior.Text || input.TargetID != prior.TargetID || input.ConversationID != prior.ConversationID || input.NewConversation != prior.NewConversation) {
+	if err := r.db.QueryRowContext(ctx, "SELECT body,target_id,conversation_id,new_conversation,snapshot FROM main_bot_turns WHERE id=?", input.ID).
+		Scan(&prior.Text, &prior.TargetID, &prior.ConversationID, &prior.NewConversation, &snapshot); err != nil {
+		return false, err
+	}
+	var saved storedTurn
+	if err := json.Unmarshal(snapshot, &saved); err != nil {
+		return false, err
+	}
+	modelChanged := (input.Model == nil) != (saved.Model == nil) ||
+		(input.Model != nil && *input.Model != *saved.Model)
+	if input.Text != prior.Text || input.TargetID != prior.TargetID || input.ConversationID != prior.ConversationID || input.NewConversation != prior.NewConversation || modelChanged {
 		return false, ErrConflict
 	}
-	return false, err
+	return false, nil
 }
 
 // save 将同一执行者的公开任务状态和摘要原子替换。
 func (r Repository) save(ctx context.Context, turn Turn) error {
-	data, err := json.Marshal(turn)
+	data, err := json.Marshal(storedTurn{Turn: turn, Model: turn.model})
 	if err != nil {
 		return err
 	}

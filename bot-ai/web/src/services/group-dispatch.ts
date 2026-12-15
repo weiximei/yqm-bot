@@ -7,6 +7,8 @@ export enum GroupPhase {
   /** 有成员实际开始处理。 */ Assigned = 'assigned',
   /** 正在核对结果。 */ Reviewing = 'reviewing',
   /** 所有步骤已交付。 */ Complete = 'complete',
+  /** 负责人已直接答复，本轮没有成员分工。 */ Answered = 'answered',
+  /** 负责人请用户继续说明任务目标，本轮没有成员分工。 */ NeedsGoal = 'needs-goal',
   /** 请用户指定成员。 */ NeedsMember = 'needs-member',
   /** 执行成员暂不可用。 */ Unavailable = 'unavailable',
   /** 步骤未全部完成。 */ Incomplete = 'incomplete',
@@ -44,7 +46,7 @@ export interface GroupStep {
 export interface GroupDispatch {
   /** 本轮协调进度。 */ phase: GroupPhase
   /** 按依赖顺序排列的步骤。 */ steps: GroupStep[]
-  /** 需进一步处理的公开原因。 */ reason?: string
+  /** 负责人直接答复的正文，或需进一步处理的公开原因。 */ reason?: string
 }
 
 /** 校验消息流和历史页返回的协调状态。
@@ -62,6 +64,11 @@ export function isGroupDispatch(value: unknown): value is GroupDispatch {
   )
     return false
   if ('reason' in value && typeof value.reason !== 'string') return false
+  if (
+    (value.phase === GroupPhase.Answered || value.phase === GroupPhase.NeedsGoal) &&
+    (value.steps.length !== 0 || !('reason' in value) || !value.reason)
+  )
+    return false
   if (!value.steps.every(isGroupStep)) return false
   const ids = new Set<string>()
   for (const step of value.steps) {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 /** Agent 私有对话输入区。组合官方 Prompt Input 的通用控件。
  * 正文和附件由父级控制，发出发送、保存和停止事件，并通过 focus() 支持恢复正文焦点。
+ * 运行时发送位置显示带无障碍名称的停止图标。
  */
 import { computed, ref, useTemplateRef } from 'vue'
 import { Square } from '@lucide/vue'
@@ -261,12 +262,15 @@ defineExpose({ focus })
         <Button
           v-if="running"
           aria-label="停止"
+          title="停止执行"
           type="button"
+          size="icon"
           variant="destructive"
           :disabled="!canStop || stopping"
+          :aria-busy="stopping"
           @click="emit('stop')"
         >
-          <Square class="size-4" :stroke-width="1.5" />{{ stopping ? '正在停止…' : '停止执行' }}
+          <Square class="size-4" :stroke-width="1.5" aria-hidden="true" />
         </Button>
         <Button
           v-else

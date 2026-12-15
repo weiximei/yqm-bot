@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,26 @@ import (
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/conversation"
 )
 
+// withGroupPlanner 让同一普通模型连接按协调请求和成员执行请求返回不同的夹具结果。
+func withGroupPlanner(model fakeChatModel, research, writer string) fakeChatModel {
+	return fakeChatModel{stream: func(ctx context.Context, messages []ai.Text, delta func(string) error) error {
+		if messages[0].Role != ai.RoleSystem || !strings.HasPrefix(messages[0].Body, "你是当前群聊的负责人。") {
+			return model.Stream(ctx, messages, delta)
+		}
+		if strings.Contains(messages[len(messages)-1].Body, "最后继续调研") {
+			return delta(`{"action":"assign","steps":[{"memberId":"非群成员","task":"非法步骤"}]}`)
+		}
+		plan, err := json.Marshal(map[string]any{"action": "assign", "steps": []map[string]string{
+			{"memberId": research, "task": "调研竞品"},
+			{"memberId": writer, "task": "根据上游结果撰写文案"},
+		}})
+		if err != nil {
+			return err
+		}
+		return delta(string(plan))
+	}}
+}
+
 // TestAutomaticGroupWorkbenchReplyKeepsOnlySource 验证工作台接管时原消息可读，群成员不执行也不留下空回复。
 func TestAutomaticGroupWorkbenchReplyKeepsOnlySource(t *testing.T) {
 	ctx := t.Context()
@@ -20,10 +41,10 @@ func TestAutomaticGroupWorkbenchReplyKeepsOnlySource(t *testing.T) {
 	research := createChatBot(t, lib, "研究助手", bot.KindAssistant)
 	writer := createChatBot(t, lib, "写作伙伴", bot.KindAssistant)
 	group := createMentionGroup(t, lib, research, writer)
-	chat := newChatFixture(lib, fakeChatModel{stream: func(context.Context, []ai.Text, func(string) error) error {
+	chat := newChatFixture(lib, withGroupPlanner(fakeChatModel{stream: func(context.Context, []ai.Text, func(string) error) error {
 		t.Error("工作台接管后不应启动群成员")
 		return nil
-	}})
+	}}, research, writer))
 	chat.SetTestingCollector(func(context.Context, string, string, string, []ai.Text) string {
 		return "请确认工作台的运行预览。"
 	})
@@ -52,7 +73,7 @@ func TestAutomaticGroupRelayQueuesBusyMember(t *testing.T) {
 	group := createMentionGroup(t, lib, research, writer)
 	busy, release := make(chan struct{}), make(chan struct{})
 	autoPrompt := "先对比竞品，再写一段产品文案"
-	chat := newChatFixture(lib, fakeChatModel{stream: func(ctx context.Context, messages []ai.Text, delta func(string) error) error {
+	chat := newChatFixture(lib, withGroupPlanner(fakeChatModel{stream: func(ctx context.Context, messages []ai.Text, delta func(string) error) error {
 		if messages[len(messages)-1].Body == "占用写作成员" {
 			close(busy)
 			select {
@@ -69,7 +90,7 @@ func TestAutomaticGroupRelayQueuesBusyMember(t *testing.T) {
 			return delta("下游交付成稿")
 		}
 		return delta("上游已保存结果")
-	}})
+	}}, research, writer))
 	thread, err := lib.CreateConversation(ctx, group, uuid.New().String())
 	if err != nil {
 		t.Fatal(err)
@@ -133,11 +154,11 @@ func TestAutomaticGroupReassignmentKeepsSource(t *testing.T) {
 	writer := createChatBot(t, lib, "写作伙伴", bot.KindAssistant)
 	group := createMentionGroup(t, lib, research, writer)
 	var calls int
-	chat := newChatFixture(lib, fakeChatModel{stream: func(_ context.Context, _ []ai.Text, delta func(string) error) error {
+	chat := newChatFixture(lib, withGroupPlanner(fakeChatModel{stream: func(_ context.Context, _ []ai.Text, delta func(string) error) error {
 		calls++
 		return delta("处理完成")
-	}})
-	input := TurnInput{ID: uuid.New().String(), Text: "请帮我处理一下", Audience: ChatAudienceAuto}
+	}}, research, writer))
+	input := TurnInput{ID: uuid.New().String(), Text: "先调研竞品，再写文案，最后继续调研", Audience: ChatAudienceAuto}
 	if err := chat.Send(ctx, group, input, discardChatEvent); err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +185,7 @@ func TestAutomaticGroupFailurePreventsRelay(t *testing.T) {
 	writer := createChatBot(t, lib, "写作伙伴", bot.KindAssistant)
 	group := createMentionGroup(t, lib, research, writer)
 	var calls int
-	chat := newChatFixture(lib, fakeChatModel{stream: func(_ context.Context, _ []ai.Text, _ func(string) error) error { calls++; return ai.ErrUpstream }})
+	chat := newChatFixture(lib, withGroupPlanner(fakeChatModel{stream: func(_ context.Context, _ []ai.Text, _ func(string) error) error { calls++; return ai.ErrUpstream }}, research, writer))
 	input := TurnInput{ID: uuid.New().String(), Text: "先调研，再写一段文案", Audience: ChatAudienceAuto}
 	if err := chat.Send(ctx, group, input, discardChatEvent); err != nil {
 		t.Fatal(err)
@@ -185,7 +206,7 @@ func TestAutomaticGroupStopSettlesRound(t *testing.T) {
 	group := createMentionGroup(t, lib, research, writer)
 	running := make(chan struct{}, 1)
 	var calls int
-	chat := newChatFixture(lib, fakeChatModel{stream: func(ctx context.Context, _ []ai.Text, delta func(string) error) error {
+	chat := newChatFixture(lib, withGroupPlanner(fakeChatModel{stream: func(ctx context.Context, _ []ai.Text, delta func(string) error) error {
 		calls++
 		if err := delta("已收到的部分调研"); err != nil {
 			return err
@@ -193,7 +214,7 @@ func TestAutomaticGroupStopSettlesRound(t *testing.T) {
 		running <- struct{}{}
 		<-ctx.Done()
 		return ctx.Err()
-	}})
+	}}, research, writer))
 	input := TurnInput{ID: uuid.New().String(), Text: "先调研，再写一段文案", Audience: ChatAudienceAuto}
 	done := make(chan error, 1)
 	go func() { done <- chat.Send(ctx, group, input, discardChatEvent) }()

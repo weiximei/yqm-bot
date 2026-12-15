@@ -12,7 +12,11 @@ const (
 	GroupReviewing GroupPhase = "reviewing"
 	// GroupComplete 表示必要步骤全部提交有效结果。
 	GroupComplete GroupPhase = "complete"
-	// GroupNeedsMember 表示本轮缺少明确匹配的成员。
+	// GroupAnswered 表示负责人已直接答复，本轮无需启动成员。
+	GroupAnswered GroupPhase = "answered"
+	// GroupNeedsGoal 表示负责人需要用户补充目标，再决定如何分工。
+	GroupNeedsGoal GroupPhase = "needs-goal"
+	// GroupNeedsMember 表示分工存在冲突或超出自动接力范围，需要用户指定成员。
 	GroupNeedsMember GroupPhase = "needs-member"
 	// GroupUnavailable 表示选定的成员无法启动。
 	GroupUnavailable GroupPhase = "unavailable"
@@ -52,13 +56,13 @@ const (
 	GroupQueueMember GroupQueueCause = "member"
 )
 
-// GroupDispatch 只保存分工、进度及原始消息关系。
+// GroupDispatch 保存负责人答复或分工进度，随原始用户消息归档。
 type GroupDispatch struct {
 	// Phase 是负责人的实际协调状态。
 	Phase GroupPhase `json:"phase"`
 	// Steps 保存受理时冻结的成员及其执行顺序。
 	Steps []GroupStep `json:"steps"`
-	// Reason 是需要处理的公开原因，正常状态省略。
+	// Reason 是负责人直接回复的正文或需要处理的公开原因，无说明时省略。
 	Reason string `json:"reason,omitempty"`
 }
 

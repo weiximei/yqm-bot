@@ -22,9 +22,9 @@ type explicitQuote struct {
 }
 
 // quotedText 只读取原始发送之前可引用的用户和助手正文，绝不从别的会话回退。
-func (tx chatTransaction) quotedText(ctx context.Context, conversationID, messageID string, before int64) (explicitQuote, error) {
+func (reader chatReader) quotedText(ctx context.Context, conversationID, messageID string, before int64) (explicitQuote, error) {
 	var quote explicitQuote
-	err := tx.sql.QueryRowContext(ctx, `SELECT CASE WHEN role=? THEN '你'
+	err := reader.db.QueryRowContext(ctx, `SELECT CASE WHEN role=? THEN '你'
 		ELSE coalesce(nullif(speaker,''),'助手') END,role,substr(body,1,8000)
 		FROM bot_messages WHERE id=? AND conversation_id=? AND sequence<? AND del_flag='0'
 		AND role IN (?,?) AND body<>''`,

@@ -42,11 +42,11 @@ type groupSource struct {
 }
 
 // groupSource 核对原请求归属及可重新分配的状态，恢复已保存的用户输入。
-func (tx chatTransaction) groupSource(ctx context.Context, ownerID, conversationID, sourceID, retryReplyID string) (groupSource, error) {
+func (reader chatReader) groupSource(ctx context.Context, ownerID, conversationID, sourceID, retryReplyID string) (groupSource, error) {
 	source := groupSource{id: sourceID}
 	var payload string
 	var deadline int64
-	err := tx.sql.QueryRowContext(ctx, `SELECT m.sequence,m.body,coalesce(m.quoted_message_id,''),m.group_dispatch_json,t.deadline
+	err := reader.db.QueryRowContext(ctx, `SELECT m.sequence,m.body,coalesce(m.quoted_message_id,''),m.group_dispatch_json,t.deadline
 		FROM bot_messages m JOIN bot_conversations c ON c.id=m.conversation_id AND c.del_flag='0'
 		JOIN bot_chat_turns t ON t.id=(SELECT previous.id FROM bot_chat_turns previous WHERE previous.group_source_id=m.id AND previous.retry_of IS NULL AND previous.del_flag='0' ORDER BY rowid DESC LIMIT 1)
 		WHERE m.id=? AND m.conversation_id=? AND c.bot_id=? AND m.role=? AND m.del_flag='0' AND m.group_dispatch_json IS NOT NULL`,
@@ -75,7 +75,7 @@ func (tx chatTransaction) groupSource(ctx context.Context, ownerID, conversation
 		return groupSource{}, bot.ErrInput
 	}
 	if retryReplyID != "" {
-		return tx.groupRetrySource(ctx, conversationID, source, retryReplyID)
+		return reader.groupRetrySource(ctx, conversationID, source, retryReplyID)
 	}
 	var pending []string
 	for _, step := range latest.Steps {
@@ -88,10 +88,10 @@ func (tx chatTransaction) groupSource(ctx context.Context, ownerID, conversation
 }
 
 // groupRetrySource 读取已实际开始且已结算的目标及其首次分工，限制重处理的结果输入范围。
-func (tx chatTransaction) groupRetrySource(ctx context.Context, conversationID string, source groupSource, replyID string) (groupSource, error) {
+func (reader chatReader) groupRetrySource(ctx context.Context, conversationID string, source groupSource, replyID string) (groupSource, error) {
 	var payload string
 	var state TurnState
-	err := tx.sql.QueryRowContext(ctx, `SELECT r.responder_id,coalesce(t.retry_of,m.id),coalesce(original.sequence,m.sequence),t.group_dispatch_json,r.state
+	err := reader.db.QueryRowContext(ctx, `SELECT r.responder_id,coalesce(t.retry_of,m.id),coalesce(original.sequence,m.sequence),t.group_dispatch_json,r.state
 		FROM bot_chat_replies r JOIN bot_messages m ON m.id=r.id AND m.del_flag='0' AND m.sent_at IS NOT NULL
 		JOIN bot_chat_turns t ON t.id=r.turn_id AND t.del_flag='0' AND t.state<>?
 		LEFT JOIN bot_messages original ON original.id=t.retry_of AND original.conversation_id=t.conversation_id

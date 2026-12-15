@@ -1,6 +1,6 @@
 <script setup lang="ts">
-/** Bot 首页私有主对话区块。管理发送草稿、下游目标和停止操作，消息及页游标由首页提供。 */
-import { nextTick, onScopeDispose, ref, watch } from 'vue'
+/** Bot 首页私有主对话区块。管理发送草稿、本轮模型和停止操作，消息及页游标由首页提供。 */
+import { computed, nextTick, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { Message, MessageAvatar, MessageContent } from '@/components/ui/message'
 import {
   MessageScroller,
@@ -10,13 +10,6 @@ import {
   MessageScrollerViewport,
   provideMessageScroller
 } from '@/components/ui/message-scroller'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue
-} from '@/components/ui/select'
 import logo from '@/assets/brand/yqmtoat.png'
 import { Button } from '@/components/ui/button'
 import ConversationComposer from '@/components/business/conversation/ConversationComposer.vue'
@@ -24,9 +17,9 @@ import ConversationTextInput from '@/components/business/conversation/Conversati
 import ChatReplyBody from '@/components/business/conversation/ChatReplyBody.vue'
 import BotComposerFooter from '../content/BotComposerFooter.vue'
 import BotReplyProgress from '../content/BotReplyProgress.vue'
+import BotThinkingIndicator from '../content/BotThinkingIndicator.vue'
 import BotUserMessageBubble from '../content/BotUserMessageBubble.vue'
 import { formatActivity } from '../../data'
-import { listBotConversations } from '@/services/bots'
 import {
   MainBotPhase,
   sendMainBot,
@@ -34,7 +27,8 @@ import {
   type MainBotStep,
   type MainBotTurn
 } from '@/services/main-bot'
-import type { BotEntry, BotHistoryConversation } from '../../types'
+import type { BotModelChoice } from '../../types'
+import MainBotModelMenu from './MainBotModelMenu.vue'
 import MainBotTask from './MainBotTask.vue'
 
 /** 显示状态和标识由页面提供。 */
@@ -42,7 +36,6 @@ const props = defineProps<{
   /** 主对话标题。 */ name: string
   /** 可见时才跟随滚动。 */ visible: boolean
   /** 已加载的持久消息。 */ turns: readonly MainBotTurn[]
-  /** 独立执行 Bot 候选。 */ targets: readonly BotEntry[]
   /** 普通 Bot 目录为空且可操作时，提供新建入口。 */ canCreateBot: boolean
   /** 读取历史失败说明。 */ error: string
   /** 可用的向前分页游标，0 表示没有旧记录。 */ before: number
@@ -58,24 +51,27 @@ const emit = defineEmits<{
 }>()
 /** 尚未发出的消息正文。 */
 const draft = ref('')
-/** 未指定助手时由主 Bot 分配。 */
-const automaticTarget = 'automatic-target'
-/** 用户显式选择的目标 Bot，默认自动分配。 */
-const targetId = ref(automaticTarget)
-/** 选择新会话时使用的客户端选项值。 */
-const newThread = 'new-conversation'
-/** 使用目标当前会话的界面选项。 */
-const currentThread = 'current-conversation'
-/** 目标下的已选会话，默认使用当前会话。 */
-const threadId = ref(currentThread)
-/** 目标的现有会话。 */
-const threads = ref<BotHistoryConversation[]>([])
+/** 当前窗口的模型和思考等级覆盖项，缺省使用工作台默认值。 */
+const modelChoice = shallowRef<BotModelChoice>()
 /** 本次客户端动作的错误。 */
 const actionError = ref('')
 /** 请求尚未确认受理时禁止重复点击。 */
 const sending = ref(false)
+/** 本窗口发起但尚未出现在服务快照中的请求 ID。 */
+const unseenTurns = ref(new Set<string>())
 /** 停止已请求但未确认终态的轮次。 */
 const stopping = ref(new Set<string>())
+/** 输入框上方等待行的轮次 ID，涵盖受理前和收到可读内容前。 */
+const thinkingTurnIds = computed(() => [
+  ...unseenTurns.value,
+  ...props.turns.filter((turn) => isLive(turn.phase) && !hasOutput(turn)).map(({ id }) => id)
+])
+/** 没有正文或任务明细时，给服务确认的异常终态保留可见反馈。 */
+const emptyTurnStatus: Partial<Record<MainBotPhase, string>> = {
+  [MainBotPhase.Failed]: '回复失败',
+  [MainBotPhase.Interrupted]: '回复已中断',
+  [MainBotPhase.Unknown]: '回复状态待确认'
+}
 /** 复用 Bot 消息视口的阅读位置和自动跟随。 */
 const { context: messageScrolling } = provideMessageScroller({
   get autoScroll() {
@@ -84,7 +80,7 @@ const { context: messageScrolling } = provideMessageScroller({
 })
 /** 组件卸载后取消网络读取。 */
 const lifetime = new AbortController()
-/** 网络受理未知时，一致的正文和目标继续使用首次请求 ID。 */
+/** 网络受理未知时，一致的正文和模型继续使用首次请求 ID。 */
 let requestIdentity: { fingerprint: string; id: string } | undefined
 
 /** 当前轮次仍未结算时显示停止入口。
@@ -95,24 +91,47 @@ function isLive(phase: MainBotPhase): boolean {
   return [MainBotPhase.Queued, MainBotPhase.Running, MainBotPhase.Waiting].includes(phase)
 }
 
-/** 提交同一草稿一次，并在 Go 确认受理后清空。 */
+/** 判断主 Bot 服务快照是否包含可展示内容。
+ * @param turn 服务已确认的用户轮次。
+ * @returns 有主回复或任务明细时为 true。
+ */
+function hasOutput(turn: MainBotTurn): boolean {
+  return !!(turn.reply?.trim() || turn.steps?.length)
+}
+
+watch(
+  () => props.turns,
+  (turns) => {
+    for (const turn of turns) unseenTurns.value.delete(turn.id)
+  },
+  { flush: 'sync' }
+)
+
+/** 提交同一草稿一次，并在 Go 确认受理后清空。
+ * @returns 消息受理并读回快照后结束；请求失败时保留草稿并展示原因。
+ */
 async function send(): Promise<void> {
   const text = draft.value.trim()
   if (!text || sending.value) return
   sending.value = true
   actionError.value = ''
-  const fingerprint = JSON.stringify([text, targetId.value, threadId.value])
+  const choice = modelChoice.value
+  const modelSelection = choice && {
+    id: choice.connectionId ?? '',
+    provider: choice.provider,
+    preferences: choice.preferences
+  }
+  const fingerprint = JSON.stringify([text, modelSelection])
   if (requestIdentity?.fingerprint !== fingerprint)
     requestIdentity = { fingerprint, id: crypto.randomUUID() }
+  const requestId = requestIdentity.id
+  if (!props.turns.some((turn) => turn.id === requestId)) unseenTurns.value.add(requestId)
   try {
     await sendMainBot(
       {
-        requestId: requestIdentity.id,
+        requestId,
         text,
-        targetId: targetId.value === automaticTarget ? '' : targetId.value,
-        conversationId:
-          threadId.value === newThread || threadId.value === currentThread ? '' : threadId.value,
-        newConversation: threadId.value === newThread
+        modelSelection
       },
       lifetime.signal
     )
@@ -123,8 +142,10 @@ async function send(): Promise<void> {
     await nextTick()
     if (props.visible) messageScrolling.scrollToEnd()
   } catch (failure) {
-    if (!lifetime.signal.aborted)
+    if (!lifetime.signal.aborted) {
+      unseenTurns.value.delete(requestId)
       actionError.value = failure instanceof Error ? failure.message : '未确认主 Bot 已受理'
+    }
   } finally {
     if (!lifetime.signal.aborted) sending.value = false
   }
@@ -146,20 +167,6 @@ async function stop(id: string): Promise<void> {
   }
 }
 
-watch(targetId, async (id, _previous, cleanup) => {
-  threadId.value = currentThread
-  threads.value = []
-  if (id === automaticTarget) return
-  const controller = new AbortController()
-  cleanup(() => controller.abort())
-  try {
-    const items = await listBotConversations(id, controller.signal)
-    if (!controller.signal.aborted) threads.value = items
-  } catch (failure) {
-    if (!controller.signal.aborted)
-      actionError.value = failure instanceof Error ? failure.message : '无法读取目标会话'
-  }
-})
 onScopeDispose(() => lifetime.abort())
 </script>
 
@@ -168,31 +175,12 @@ onScopeDispose(() => lifetime.abort())
     <section class="bot-history">
       <header class="bot-history-toolbar flex-wrap gap-y-2 py-2">
         <h1 class="mr-auto min-w-0 truncate text-sm font-medium">{{ name }}</h1>
-        <div class="flex min-w-0 flex-wrap items-center gap-2">
-          <Select v-model="targetId">
-            <SelectTrigger size="sm" class="w-auto max-w-40" aria-label="派发目标"
-              ><SelectValue
-            /></SelectTrigger>
-            <SelectContent class="bot-portal">
-              <SelectItem :value="automaticTarget">主 Bot 决定</SelectItem>
-              <SelectItem v-for="target in targets" :key="target.id" :value="target.id">{{
-                target.name
-              }}</SelectItem>
-            </SelectContent>
-          </Select>
-          <Select v-if="targetId !== automaticTarget" v-model="threadId">
-            <SelectTrigger size="sm" class="w-auto" aria-label="目标会话"
-              ><SelectValue
-            /></SelectTrigger>
-            <SelectContent class="bot-portal">
-              <SelectItem :value="currentThread">当前会话</SelectItem>
-              <SelectItem :value="newThread">新建会话</SelectItem>
-              <SelectItem v-for="thread in threads" :key="thread.id" :value="thread.id"
-                >对话 {{ thread.ordinal + 1 }}</SelectItem
-              >
-            </SelectContent>
-          </Select>
-        </div>
+        <MainBotModelMenu
+          v-model="modelChoice"
+          :preload="visible"
+          :disabled="sending"
+          @settings="emit('settings')"
+        />
       </header>
 
       <MessageScroller class="h-auto flex-1">
@@ -205,7 +193,7 @@ onScopeDispose(() => lifetime.abort())
             <div v-else-if="!turns.length" class="flex flex-col items-center gap-3 text-center">
               <p class="text-sm text-muted-foreground">
                 {{
-                  canCreateBot ? '新建 Bot 后即可派发任务。' : '发送消息，或选择一个 Bot 派发任务。'
+                  canCreateBot ? '新建 Bot 后即可派发任务。' : '发送消息，或在消息里指名派发任务。'
                 }}
               </p>
               <Button v-if="canCreateBot" size="sm" variant="outline" @click="emit('create')">
@@ -239,7 +227,7 @@ onScopeDispose(() => lifetime.abort())
                 </Message>
               </MessageScrollerItem>
               <MessageScrollerItem
-                v-if="turn.reply || turn.steps?.length || isLive(turn.phase)"
+                v-if="hasOutput(turn) || emptyTurnStatus[turn.phase]"
                 as-child
                 :message-id="turn.id + ':assistant'"
               >
@@ -265,6 +253,9 @@ onScopeDispose(() => lifetime.abort())
                       @stop="stop(turn.id)"
                     />
                     <ChatReplyBody v-if="turn.reply" :text="turn.reply" />
+                    <p v-if="!hasOutput(turn)" role="status" class="text-sm text-muted-foreground">
+                      {{ emptyTurnStatus[turn.phase] }}
+                    </p>
                     <MainBotTask
                       v-for="step in turn.steps"
                       :key="step.id"
@@ -284,6 +275,13 @@ onScopeDispose(() => lifetime.abort())
       <p v-if="actionError" role="alert" class="bot-reading-column text-xs text-danger">
         {{ actionError }}
       </p>
+      <div v-if="visible && thinkingTurnIds.length" class="bot-reading-column">
+        <BotThinkingIndicator v-for="id in thinkingTurnIds" :key="id">
+          <template #avatar>
+            <img :src="logo" alt="" width="16" height="16" class="size-4 object-contain" />
+          </template>
+        </BotThinkingIndicator>
+      </div>
       <form
         class="bot-reading-column bot-chat-composer"
         aria-label="主 Bot 输入"
@@ -299,10 +297,7 @@ onScopeDispose(() => lifetime.abort())
             :maxlength="16000"
             @send="send"
           />
-          <BotComposerFooter
-            :can-send="!!draft.trim() && !sending"
-            :send-label="targetId === automaticTarget ? '发送消息' : '派发'"
-          >
+          <BotComposerFooter :can-send="!!draft.trim() && !sending">
             <Button
               v-if="turns.at(-1)?.reply?.includes('连接暂不可用')"
               type="button"

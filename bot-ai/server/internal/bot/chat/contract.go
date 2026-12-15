@@ -12,7 +12,7 @@ type ChatAudience string
 const (
 	// ChatAudienceAll 在受理时使用 SQLite 中的当前群成员及其顺序。
 	ChatAudienceAll ChatAudience = "all"
-	// ChatAudienceAuto 由群负责人按本轮要求匹配成员和依赖。
+	// ChatAudienceAuto 由群负责人的模型理解对话、收集目标或安排成员。
 	ChatAudienceAuto ChatAudience = "auto"
 )
 

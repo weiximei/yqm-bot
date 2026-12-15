@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** Bot 私有的单条活动回复状态栏。停止只针对这一执行，服务器终态由父级处理。 */
+/** Bot 私有的单条活动回复状态栏，提供带无障碍名称的停止图标，终态由父级处理。 */
 import { LoaderCircle } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import BotIcon from '../shared/BotIcon.vue'
@@ -33,16 +33,16 @@ const emit = defineEmits<{
     <Button
       v-if="canStop"
       type="button"
-      size="sm"
+      size="icon-sm"
       variant="ghost"
-      class="h-7 bg-danger/15 text-xs text-danger hover:bg-danger/25 hover:text-danger"
+      class="size-7 bg-danger/15 text-danger hover:bg-danger/25 hover:text-danger"
       :disabled="stopping"
       :aria-label="stopLabel"
       :aria-busy="stopping"
+      :title="stopLabel"
       @click="emit('stop')"
     >
       <BotIcon name="action-stop" :size="16" />
-      {{ stopping ? '正在停止…' : '停止' }}
     </Button>
   </div>
 </template>

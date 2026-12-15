@@ -788,14 +788,17 @@ async function submitFromInput(): Promise<void> {
         <template #beforeSend>
           <Button
             v-if="canStopGroup"
-            size="sm"
+            size="icon-sm"
             type="button"
             variant="ghost"
-            class="h-7 bg-danger-bg text-danger"
+            class="size-7 bg-danger-bg text-danger"
             :disabled="stoppingGroup"
+            :aria-busy="stoppingGroup"
+            aria-label="停止整轮执行"
+            title="停止整轮执行"
             @click="emit('stopGroup')"
           >
-            <BotIcon name="action-stop" :size="16" />{{ stoppingGroup ? '正在停止…' : '停止执行' }}
+            <BotIcon name="action-stop" :size="16" />
           </Button>
         </template>
       </BotComposerFooter>

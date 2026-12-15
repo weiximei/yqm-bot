@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/ai"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/aiprofile"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/bot"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/bot/catalog"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/bot/chat"
@@ -20,7 +21,7 @@ import (
 const maxActive = 8
 
 // ModelResolver 返回使用现有受限文本策略的规划连接。
-type ModelResolver func(context.Context) (ai.Model, error)
+type ModelResolver func(context.Context, *ModelSelection) (ai.Model, error)
 
 // Service 受理主对话，复用 Bot 的模型额度、原生控制和结算。
 type Service struct {
@@ -90,6 +91,11 @@ func (s *Service) Submit(ctx context.Context, input Input) error {
 		(input.NewConversation && (input.TargetID == "" || input.ConversationID != "")) {
 		return ErrInput
 	}
+	if choice := input.Model; choice != nil && (!ai.ValidProvider(choice.Provider) ||
+		(choice.ID != "" && !aiprofile.ValidConnectionID(choice.ID)) ||
+		!ai.ValidModelID(ai.ModeACP, choice.Preferences.Model) || !ai.ValidEffort(choice.Preferences.Effort)) {
+		return ErrInput
+	}
 	if input.TargetID != "" {
 		target, err := s.library.Detail(ctx, input.TargetID)
 		if err != nil {
@@ -129,7 +135,7 @@ func (s *Service) Submit(ctx context.Context, input Input) error {
 		delete(s.active, input.ID)
 		save, cancel := context.WithTimeout(context.WithoutCancel(ctx), conversation.TurnSettlement)
 		defer cancel()
-		return errors.Join(err, s.repo.save(save, Turn{ID: input.ID, Phase: Failed, Reply: "服务暂时无法安排此任务，请重新发送。"}))
+		return errors.Join(err, s.repo.save(save, Turn{ID: input.ID, Phase: Failed, Reply: "服务暂时无法安排此任务，请重新发送。", model: input.Model}))
 	}
 	return nil
 }
@@ -149,7 +155,7 @@ func (s *Service) Stop(id string) error {
 
 // run 将规划和下游轮次放到同一持久化主对话任务，退出时提交真实结果。
 func (s *Service) run(ctx context.Context, input Input) (err error) {
-	turn := Turn{ID: input.ID, Text: input.Text, Phase: Running}
+	turn := Turn{ID: input.ID, Text: input.Text, Phase: Running, model: input.Model}
 	defer func() {
 		switch {
 		case ctx.Err() != nil:
@@ -173,7 +179,9 @@ func (s *Service) run(ctx context.Context, input Input) (err error) {
 	turn.Reply, turn.Steps, err = s.plan(ctx, input)
 	if err != nil {
 		if errors.Is(err, ai.ErrUnavailable) || errors.Is(err, ai.ErrRestrictedTools) {
-			turn.Reply = "主 Bot 的对话连接暂不可用。你也可以直接选择目标 Bot 派发。"
+			turn.Reply = "主 Bot 的对话连接暂不可用。请切换模型或检查 AI 设置，也可以在消息里指名派发。"
+		} else if errors.Is(err, ai.ErrUnsupportedOption) {
+			turn.Reply = "当前连接不支持所选模型或思考等级，请重新选择。"
 		}
 		return err
 	}

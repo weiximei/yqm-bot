@@ -80,7 +80,7 @@ func (s *Service) plan(ctx context.Context, input Input) (string, []Step, error)
 			}
 		}
 	}
-	model, err := s.model(ctx)
+	model, err := s.model(ctx, input.Model)
 	if err != nil {
 		return "", nil, err
 	}

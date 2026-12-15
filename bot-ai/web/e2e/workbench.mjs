@@ -197,15 +197,17 @@ class Workbench {
   /** 用确定的业务数据准备 Bot，实际对话仍从用户界面发起。
    * @param {string} name 独立测试助手名称。
    * @param {string} provider 固定测试品牌。
+   * @param {string} purpose 可选的公开用途，默认为空。
    * @returns {Promise<string>} Go 分配的稳定 Bot ID。
    */
-  async createBot(name, provider) {
+  async createBot(name, provider, purpose = '') {
     const created = await fetch(this.url + '/api/v1/bots', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         kind: 'assistant',
         name,
+        purpose,
         instructions: '仅返回虚构的文本回复。',
         provider,
         avatar: 'general',

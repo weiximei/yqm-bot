@@ -266,9 +266,19 @@ func runCycle(ctx context.Context, listener net.Listener, dataDir, webDir, contr
 		chat.CloseToolAuth()
 		return db.Close()
 	}
-	mainBot, err := mainbot.New(ctx, mainbot.NewRepository(db), library, chat, historyService, streams, budget, func(ctx context.Context) (ai.Model, error) {
-		resolved, err := aiRuntime.Resolve(ctx, db, aiprofile.Selection{}, ai.AccessRestricted)
-		return resolved.Model, err
+	mainBot, err := mainbot.New(ctx, mainbot.NewRepository(db), library, chat, historyService, streams, budget, func(ctx context.Context, choice *mainbot.ModelSelection) (ai.Model, error) {
+		selected := aiprofile.Selection{}
+		if choice != nil {
+			selected = choice.Selection
+		}
+		resolved, err := aiRuntime.Resolve(ctx, db, selected, ai.AccessRestricted)
+		if err != nil || choice == nil {
+			return resolved.Model, err
+		}
+		if !ai.ValidModelID(resolved.Model.Mode(), choice.Preferences.Model) {
+			return nil, ai.ErrUnsupportedOption
+		}
+		return aiRuntime.ApplyPreferences(resolved.Model, choice.Preferences)
 	})
 	if err != nil {
 		return errors.Join(err, closeDatabase())

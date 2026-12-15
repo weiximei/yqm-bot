@@ -4,6 +4,26 @@ import { expect, test } from './workbench.mjs'
 test('置顶品牌入口可改名，派发后自动审批并在主对话收回结果', async ({ page, workbench }, info) => {
   const name = '报告助手'
   const targetID = await workbench.createBot(name, 'codex')
+  // 目录派生的命名连接使用 UUID v5，同样可以用于主对话。
+  const connectionId = 'f0b8641a-32ec-54a1-9626-16c179633d42'
+  const connectionName = 'Claude 验证连接'
+  const configured = await page.request.put(workbench.url + '/api/v1/settings/ai/profiles', {
+    data: {
+      revision: 0,
+      defaultId: '',
+      profiles: [
+        {
+          id: connectionId,
+          name: connectionName,
+          provider: 'claude',
+          mode: 'acp',
+          enabled: true,
+          preferences: { model: 'fixture-default', effort: '' }
+        }
+      ]
+    }
+  })
+  expect(configured.ok()).toBe(true)
   await page.goto(workbench.url)
   const sidebar = page.getByRole('complementary', { name: '我的 Bot' })
   const entry = sidebar.getByRole('button', { name: 'YQM Bot', exact: true })
@@ -34,6 +54,7 @@ test('置顶品牌入口可改名，派发后自动审批并在主对话收回�
   await entry.click()
   const main = page.getByRole('main', { name: '主 Bot 对话' })
   await expect(main.getByRole('heading', { name: 'YQM Bot', exact: true })).toBeVisible()
+  await expect(main.getByRole('combobox', { name: /派发目标|目标会话/ })).toHaveCount(0)
 
   await sidebar.getByRole('button', { name: '主 Bot 更多操作' }).click()
   await page.getByRole('menuitem', { name: '编辑名称' }).click()
@@ -49,13 +70,57 @@ test('置顶品牌入口可改名，派发后自动审批并在主对话收回�
   await page.getByRole('button', { name: '保存名称' }).click()
   await expect(main.getByRole('heading', { name: 'YQM Bot', exact: true })).toBeVisible()
 
-  await main.getByRole('combobox', { name: '派发目标' }).click()
-  await page.getByRole('option', { name, exact: true }).click()
-  await main.getByRole('combobox', { name: '目标会话' }).click()
-  await page.getByRole('option', { name: '新建会话', exact: true }).click()
-  const text = '只测试一次性授权：请整理回归测试报告。'
-  await main.getByRole('textbox', { name: '给主 Bot 发消息' }).fill(text)
-  await main.getByRole('button', { name: '派发', exact: true }).click()
+  const model = main.getByRole('button', { name: '模型与思考等级' })
+  const menu = page.getByRole('dialog', { name: '模型与思考等级' })
+  await model.click()
+  await menu.getByRole('button', { name: connectionName, exact: true }).click()
+  await menu.getByRole('button', { name: '测试模型 Pro', exact: true }).click()
+  const effort = menu.getByRole('slider', { name: '思考等级' })
+  await expect(effort).toHaveAttribute('aria-valuemax', '3')
+  await effort.focus()
+  await page.keyboard.press('End')
+  await page.keyboard.press('Escape')
+  await expect(model).toContainText('测试模型 Pro')
+
+  const composer = main.getByRole('textbox', { name: '给主 Bot 发消息' })
+  const send = main.getByRole('button', { name: '发送消息', exact: true })
+  const sent = page.waitForRequest(
+    (request) => request.method() === 'POST' && request.url().endsWith('/main-bot/messages')
+  )
+  const continueSend = Promise.withResolvers()
+  await page.route('**/api/v1/main-bot/messages', async (route) => {
+    if (route.request().method() === 'POST') await continueSend.promise
+    await route.fallback()
+  })
+  await composer.fill('请介绍你自己。')
+  await send.click()
+  const thinking = main.getByRole('status').filter({ hasText: '正在思考' })
+  try {
+    await expect(thinking).toBeVisible()
+    await expect(thinking.locator('img')).toHaveCSS('width', '16px')
+    await expect(main.getByRole('button', { name: '停止任务', exact: true })).toHaveCount(0)
+  } finally {
+    continueSend.resolve()
+  }
+  expect((await sent).postDataJSON().modelSelection).toEqual({
+    id: connectionId,
+    provider: 'claude',
+    preferences: { model: 'fixture-pro', effort: '🧠:extended+' }
+  })
+  await expect(main.getByText('模型 fixture-pro，等级 🧠:extended+', { exact: true })).toBeVisible()
+  await expect(thinking).toHaveCount(0)
+  const events = (await workbench.acpEvents()).trim().split('\n').map(JSON.parse)
+  expect(events).toContainEqual(
+    expect.objectContaining({
+      provider: 'claude',
+      method: 'session/new',
+      claudeToolListOverridden: true
+    })
+  )
+
+  const text = `让${name} 另开新对话，只测试一次性授权：请整理回归测试报告。`
+  await composer.fill(text)
+  await send.click()
   await expect(main.locator('[data-slot="bubble-content"]').getByText(text)).toBeVisible()
   const task = main.getByRole('region', { name: name + ' 的任务' })
   await expect(task.getByText('已完成', { exact: true })).toBeVisible({ timeout: 20_000 })
@@ -78,6 +143,27 @@ test('置顶品牌入口可改名，派发后自动审批并在主对话收回�
   const persisted = await workbench.get('/api/v1/main-bot/messages')
   expect(persisted.turns[0]?.steps[0]?.targetId).toBe(targetID)
   expect(persisted.turns[0]?.steps[0]?.approvals[0]?.submitted).toBe(true)
+})
+
+test('主 Bot 回复使用停止图标，触发后显示任务已停止', async ({ page, workbench }) => {
+  const name = '待停止任务的助手'
+  await workbench.createBot(name, 'codex')
+  await page.goto(workbench.url)
+  await page
+    .getByRole('complementary', { name: '我的 Bot' })
+    .getByRole('button', { name: 'YQM Bot', exact: true })
+    .click()
+  const main = page.getByRole('main', { name: '主 Bot 对话' })
+  await main
+    .getByRole('textbox', { name: '给主 Bot 发消息' })
+    .fill(`让${name} 只测试中断：等待主 Bot 停止。`)
+  await main.getByRole('button', { name: '发送消息', exact: true }).click()
+  const reply = main.getByRole('article', { name: 'YQM Bot', exact: true })
+  const stop = reply.getByRole('button', { name: '停止任务', exact: true })
+  await expect(stop.locator('[data-bot-icon="action-stop"]')).toBeVisible()
+  await expect(stop).toHaveText('')
+  await stop.click()
+  await expect(reply.getByText('任务已停止，已取得的结果仍可查看。')).toBeVisible()
 })
 
 test('主 Bot 在窄屏和两套主题下维持置顶且切换外观保留输入', async ({ page, workbench }) => {
@@ -109,6 +195,9 @@ test('主 Bot 在窄屏和两套主题下维持置顶且切换外观保留输入
   await entry.click()
   await expect(sidebar).toBeHidden()
   await expect(input).toHaveValue('保留未发送的任务要求')
+  await main.getByRole('button', { name: '模型与思考等级' }).click()
+  await expect(page.getByRole('dialog', { name: '模型与思考等级' })).toBeVisible()
+  await page.keyboard.press('Escape')
   await page.getByRole('button', { name: '展开 Bot 侧栏' }).click()
   await expect(entry).toHaveAttribute('aria-current', 'true')
 })

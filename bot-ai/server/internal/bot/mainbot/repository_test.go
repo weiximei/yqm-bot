@@ -6,6 +6,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/ai"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/aiprofile"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/storage/sqlite"
 )
 
@@ -79,5 +81,36 @@ func TestMainBotMigrationAndRecovery(t *testing.T) {
 	turns, _, err := repo.turns(ctx, 0)
 	if err != nil || len(turns) != 1 || turns[0].Phase != Unknown || turns[0].Steps[0].Result != "已保存的结果" {
 		t.Fatalf("恢复覆盖已写结果或导致任务重复: %+v %v", turns, err)
+	}
+}
+
+// TestModelSelectionRetryUsesAcceptedSnapshot 核对执行结算后仍按首次模型选择去重。
+func TestModelSelectionRetryUsesAcceptedSnapshot(t *testing.T) {
+	ctx := t.Context()
+	db, err := sqlite.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	repo := NewRepository(db)
+	selection := ModelSelection{
+		Selection:   aiprofile.Selection{Provider: ai.ProviderCodex},
+		Preferences: ai.Preferences{Model: "fixture-pro", Effort: ai.EffortHigh},
+	}
+	input := Input{ID: uuid.NewString(), Text: "介绍一下你自己", Model: &selection}
+	if fresh, err := repo.accept(ctx, input); !fresh || err != nil {
+		t.Fatalf("首次提交未受理: %v %v", fresh, err)
+	}
+	if err := repo.save(ctx, Turn{ID: input.ID, Phase: Succeeded, model: input.Model}); err != nil {
+		t.Fatal(err)
+	}
+	if fresh, err := repo.accept(ctx, input); fresh || err != nil {
+		t.Fatalf("相同模型重试应复用原轮次: %v %v", fresh, err)
+	}
+	other := selection
+	other.Preferences.Effort = ai.EffortLow
+	input.Model = &other
+	if _, err := repo.accept(ctx, input); !errors.Is(err, ErrConflict) {
+		t.Fatalf("同一请求切换思考等级应返回冲突: %v", err)
 	}
 }

@@ -4,6 +4,8 @@
  * const profile = await readMainBot(new AbortController().signal)
  */
 import { Method, object, request } from './local-request'
+import type { AiProvider } from '@/pages/bot/types'
+import type { AIPreferences } from './workbench-settings'
 
 /** 内置对话的公开身份和名称版本。 */
 export interface MainBotProfile {
@@ -60,13 +62,16 @@ export interface MainBotPage {
   /** 更早消息游标，0 表示已读完。 */ before: number
 }
 
-/** 一次发送及用户可选的显式目标。 */
+/** 一次主对话发送及用户选定的模型覆盖项。 */
 export interface MainBotInput {
   /** 网络重试复用的稳定标识。 */ requestId: string
   /** 用户输入。 */ text: string
-  /** 目标 ID，空值交给主 Bot 规划。 */ targetId: string
-  /** 目标会话，空值使用默认会话。 */ conversationId: string
-  /** 是否在目标下创建新会话。 */ newConversation: boolean
+  /** 显式连接和模型选择，省略时使用工作台默认受限模型。 */
+  modelSelection?: {
+    /** 命名连接 ID，内置品牌传空字符串。 */ id: string
+    /** 已配置的连接品牌。 */ provider: AiProvider
+    /** 本轮模型和思考等级。 */ preferences: AIPreferences
+  }
 }
 
 /** 内置主对话的固定路由根。 */
@@ -205,7 +210,7 @@ export async function readMainBotHistory(signal: AbortSignal, before = 0): Promi
 }
 
 /** 受理一条主对话消息，后台任务仍由 Go 运行。
- * @param input 请求身份、正文及目标。
+ * @param input 请求身份、正文及可选模型设置。
  * @param signal 调用方取消信号。
  * @throws 未能确认受理时传播错误，可复用原请求 ID 重试。
  */

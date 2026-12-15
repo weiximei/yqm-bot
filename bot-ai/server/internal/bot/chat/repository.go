@@ -123,9 +123,9 @@ func (tx chatTransaction) savePreferences(ctx context.Context, provider bot.Prov
 }
 
 // hasTurn 判断已经持久化的幂等轮次。
-func (tx chatTransaction) hasTurn(ctx context.Context, id string) (bool, error) {
+func (reader chatReader) hasTurn(ctx context.Context, id string) (bool, error) {
 	var exists bool
-	err := tx.sql.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM bot_chat_turns WHERE id=?)", id).Scan(&exists)
+	err := reader.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM bot_chat_turns WHERE id=?)", id).Scan(&exists)
 	return exists, err
 }
 
@@ -181,21 +181,30 @@ func loadChatProfile(ctx context.Context, db storage.RowQuerier, id string) (cha
 
 // chatConversation 校验选择的会话归属；首次发送时为无会话的 Bot 创建起始会话。
 func chatConversation(ctx context.Context, tx *sql.Tx, botID, selected string, revision, now int64) (string, error) {
-	var id string
-	if selected != "" {
-		err := tx.QueryRowContext(ctx, "SELECT id FROM bot_conversations WHERE id=? AND bot_id=? AND del_flag='0'", selected, botID).Scan(&id)
-		if errors.Is(err, sql.ErrNoRows) {
-			return "", bot.ErrMissing
-		}
-		return id, err
-	}
-	err := tx.QueryRowContext(ctx, "SELECT id FROM bot_conversations WHERE bot_id=? AND del_flag='0' ORDER BY active DESC, ordinal DESC LIMIT 1", botID).Scan(&id)
-	if !errors.Is(err, sql.ErrNoRows) {
+	id, err := findChatConversation(ctx, tx, botID, selected)
+	if err != nil || id != "" {
 		return id, err
 	}
 	id = botID + ":0"
 	_, err = tx.ExecContext(ctx, `INSERT INTO bot_conversations(id,bot_id,ordinal,configuration_version,active,create_time,update_time)
 		VALUES(?,?,0,?,1,?,?)`, id, botID, revision, now, now)
+	return id, err
+}
+
+// findChatConversation 只读取已存在的目标会话，空 ID 表示首次发送还没有会话。
+func findChatConversation(ctx context.Context, db storage.RowQuerier, botID, selected string) (string, error) {
+	var id string
+	if selected != "" {
+		err := db.QueryRowContext(ctx, "SELECT id FROM bot_conversations WHERE id=? AND bot_id=? AND del_flag='0'", selected, botID).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", bot.ErrMissing
+		}
+		return id, err
+	}
+	err := db.QueryRowContext(ctx, "SELECT id FROM bot_conversations WHERE bot_id=? AND del_flag='0' ORDER BY active DESC, ordinal DESC LIMIT 1", botID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
 	return id, err
 }
 
@@ -209,10 +218,12 @@ type priorMessage struct {
 
 // priorMessages 读取摘要覆盖位置之后、本次输入之前最多 20 条公开消息。
 // 主动引用由调用方单独带入。
-func (tx chatTransaction) priorMessages(ctx context.Context, conversationID string, after, before int64, quotedMessageID string) ([]priorMessage, error) {
-	rows, err := tx.sql.QueryContext(ctx, `SELECT m.role,substr(m.body,1,8000),m.speaker,coalesce(r.native_inputs,'[]') `+persistence.PublicContextHistory+`
+func (reader chatReader) priorMessages(ctx context.Context, conversationID string, after, before int64, quotedMessageID string) ([]priorMessage, error) {
+	rows, err := reader.db.QueryContext(ctx, `SELECT m.role,substr(m.body,1,8000),m.speaker,coalesce(r.native_inputs,'[]'),
+		CASE WHEN json_valid(m.group_dispatch_json) THEN CASE WHEN json_extract(m.group_dispatch_json,'$.phase') IN (?,?)
+		THEN coalesce(substr(json_extract(m.group_dispatch_json,'$.reason'),1,8000),'') ELSE '' END ELSE '' END `+persistence.PublicContextHistory+`
 		AND m.sequence>? AND m.sequence<? AND m.id<>? ORDER BY m.sequence DESC LIMIT ?`,
-		conversationID, bot.MessageUser, bot.MessageAssistant, TurnCompleted, TurnCompleted, after, before, quotedMessageID, compaction.HistoryLimit)
+		conversation.GroupAnswered, conversation.GroupNeedsGoal, conversationID, bot.MessageUser, bot.MessageAssistant, TurnCompleted, TurnCompleted, after, before, quotedMessageID, compaction.HistoryLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -220,9 +231,12 @@ func (tx chatTransaction) priorMessages(ctx context.Context, conversationID stri
 	items := make([]priorMessage, 0, compaction.HistoryLimit)
 	for rows.Next() {
 		var item priorMessage
-		var inputs string
-		if err := rows.Scan(&item.Role, &item.Body, &item.speaker, &inputs); err != nil {
+		var inputs, coordinator string
+		if err := rows.Scan(&item.Role, &item.Body, &item.speaker, &inputs, &coordinator); err != nil {
 			return nil, err
+		}
+		if coordinator != "" {
+			items = append(items, priorMessage{Text: ai.Text{Role: ai.RoleAssistant, Body: coordinator}, speaker: "群负责人"})
 		}
 		items = append(items, item)
 		var steer []string

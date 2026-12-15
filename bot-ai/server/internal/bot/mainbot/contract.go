@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/ai"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/aiprofile"
 )
 
 // Phase 是主对话轮次及步骤的持久状态。
@@ -56,6 +57,16 @@ type Input struct {
 	ConversationID string `json:"conversationId"`
 	// NewConversation 仅在显式目标且未选择历史会话时创建新对话。
 	NewConversation bool `json:"newConversation"`
+	// Model 为空时使用工作台默认受限连接，否则按本轮选择规划。
+	Model *ModelSelection `json:"modelSelection,omitempty"`
+}
+
+// ModelSelection 保存一轮主对话选中的现有连接、模型和思考等级。
+type ModelSelection struct {
+	// Selection 标识内置品牌或对应的命名连接。
+	aiprofile.Selection
+	// Preferences 覆盖该连接的模型和思考等级，可使用工具默认值。
+	Preferences ai.Preferences `json:"preferences"`
 }
 
 // Approval 是目标轮次工具授权的公开记录。
@@ -112,4 +123,6 @@ type Turn struct {
 	Reply string `json:"reply,omitempty"`
 	// Steps 按依赖顺序排列，直接回答时为空。
 	Steps []Step `json:"steps,omitempty"`
+	// model 是用于持久化重试校验的本轮选择，不在公开消息历史中返回。
+	model *ModelSelection
 }

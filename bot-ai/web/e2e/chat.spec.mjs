@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { writeFile } from 'node:fs/promises'
 import { expect, test } from './workbench.mjs'
 
 /** 核对输入框按可见行自动增高，超限后仍可上下浏览完整草稿。
@@ -98,6 +99,63 @@ test('Bot 发送遇到不可用的 AI 连接时，提示在公共设置检查连
     '此 AI 连接暂不可用。请在「设置 → AI 设置」中检查连接后重试。'
   )
   await expect(composer).toHaveValue(message)
+  await expect(history.getByRole('status').filter({ hasText: '正在思考' })).toHaveCount(0)
+})
+
+test('Bot 单聊只在回复区显示停止按钮，首条执行事件接续思考提示', async ({
+  page,
+  workbench
+}, info) => {
+  const name = '项目核对助手'
+  await workbench.createBot(name, 'codex')
+  await page.goto(workbench.url)
+  await page.getByRole('button', { name, exact: true }).click()
+  const chat = page.getByRole('region', { name: '历史对话' })
+  const input = chat.getByRole('textbox', { name: '消息内容' })
+  const send = chat.getByRole('button', { name: '发送消息' })
+  const thinking = chat.getByRole('status').filter({ hasText: '正在思考' })
+  const reply = chat.getByRole('article', { name, exact: true })
+  const stop = chat.getByRole('button', { name: '停止生成', exact: true })
+  const signal = workbench.eventsPath + '.agent-timeline'
+  const message = '验证 Agent 执行过程'
+
+  await input.fill(message)
+  await send.click()
+  await expect(chat.getByRole('article', { name: '你' }).getByText(message)).toBeVisible()
+  await expect(thinking).toBeVisible()
+  await expect(stop).toHaveCount(0)
+  await expect(reply).toBeHidden()
+  const avatar = thinking.locator('.bot-avatar').first()
+  await expect(avatar).toHaveCSS('width', '16px')
+  const dots = thinking.locator('span').filter({ hasText: /^。$/ })
+  await expect(dots).toHaveCount(4)
+  await expect(dots.first()).toHaveCSS('animation-name', /thinking-dot/)
+  const indicatorBox = await thinking.boundingBox()
+  const composerBox = await chat.locator('[data-conversation-composer]').boundingBox()
+  expect(indicatorBox.y + indicatorBox.height).toBeLessThan(composerBox.y)
+  await page.screenshot({
+    path: info.outputPath('bot-thinking.png'),
+    clip: {
+      x: composerBox.x - 12,
+      y: indicatorBox.y - 12,
+      width: composerBox.width + 24,
+      height: composerBox.y + composerBox.height - indicatorBox.y + 24
+    }
+  })
+
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(dots.first()).toHaveCSS('animation-name', 'none')
+
+  await writeFile(signal + '.start', '')
+  await expect(reply.getByRole('button', { name: /读取项目说明.*执行中/ })).toBeVisible()
+  await expect(thinking).toHaveCount(0)
+  const replyStop = reply.getByRole('button', { name: '停止生成', exact: true })
+  await expect(replyStop.locator('[data-bot-icon="action-stop"]')).toBeVisible()
+  await expect(replyStop).toHaveText('')
+  await writeFile(signal + '.next', '')
+  await writeFile(signal + '.finish', '')
+  await expect(reply.getByText('检查已完成。', { exact: true })).toBeVisible()
+  await expect(input).toBeEditable()
 })
 
 test('Bot 单聊流式发送、停止及 SQLite 重启读回', async ({ page, workbench }) => {
@@ -124,7 +182,7 @@ test('Bot 单聊流式发送、停止及 SQLite 重启读回', async ({ page, wo
   const stopped = page.waitForResponse(
     (response) => response.url().includes('/chat/replies/') && response.url().endsWith('/stop')
   )
-  await history.getByRole('button', { name: '停止生成', exact: true }).click()
+  await history.getByRole('button', { name: '停止生成', exact: true }).press('Enter')
   expect((await stopped).status()).toBe(202)
   await expect(history.getByText('回复已中断', { exact: true })).toBeVisible()
   expect(await workbench.acpEvents()).toContain('"provider":"codex","method":"session/cancel"')
@@ -404,7 +462,10 @@ test('Bot 用官方代码块渲染、复制并保留 Markdown 清理边界', asy
   await expect(keyword).toBeVisible()
 })
 
-test('Agent 独立会话使用已保存的模型，支持停止与重启读回', async ({ page, workbench }) => {
+test('Agent 独立会话使用已保存的模型，支持图标停止与重启读回', async ({
+  page,
+  workbench
+}, info) => {
   const prefs = await fetch(workbench.url + '/api/v1/settings/ai?provider=claude', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
@@ -439,10 +500,17 @@ test('Agent 独立会话使用已保存的模型，支持停止与重启读回',
   await composer.fill('只测试中断：Agent 应保存部分回复')
   await agent.getByRole('button', { name: '发送', exact: true }).click()
   await expect(partial).toBeVisible()
+  const stop = agent.getByRole('button', { name: '停止', exact: true })
+  await expect(stop.locator('svg')).toBeVisible()
+  await expect(stop).toHaveText('')
+  await agent.locator('[data-conversation-composer]:visible').screenshot({
+    path: info.outputPath('agent-chat-stop-icon.png'),
+    animations: 'disabled'
+  })
   const stopped = page.waitForResponse(
     (response) => response.url().includes('/agent/turns/') && response.url().endsWith('/stop')
   )
-  await agent.getByRole('button', { name: '停止', exact: true }).click()
+  await stop.click()
   expect((await stopped).status()).toBe(202)
   await expect(agent.getByText('已中断', { exact: true })).toBeVisible()
   expect(await workbench.acpEvents()).toContain('"provider":"claude","method":"session/cancel"')

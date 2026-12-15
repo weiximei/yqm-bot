@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 群对话私有的负责人记录，展示同轮分工、交付状态和用户可处理的问题。 */
+/** 群对话私有的负责人记录，展示直接答复、目标追问、分工和交付状态。 */
 import { computed, ref } from 'vue'
 import { ChevronDown, LoaderCircle, Sparkles } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
@@ -53,6 +53,10 @@ const phaseLabel = computed(() => {
     case GroupPhase.Reviewing:
     case GroupPhase.Complete:
       return props.retry ? '重新处理' : props.dispatch.steps.length > 1 ? '已安排接力' : '已分配'
+    case GroupPhase.Answered:
+      return '已答复'
+    case GroupPhase.NeedsGoal:
+      return '请补充目标'
     case GroupPhase.NeedsMember:
       return '需要指定成员'
     case GroupPhase.Unavailable:
@@ -162,7 +166,10 @@ function toggleDetails(): void {
         <p v-if="dispatch.phase === GroupPhase.Routing" class="text-muted-foreground">
           {{ routingText }}
         </p>
-        <p v-else-if="dispatch.reason && !startedWork" class="text-muted-foreground">
+        <p
+          v-else-if="dispatch.reason && !startedWork"
+          class="whitespace-pre-line wrap-anywhere text-muted-foreground"
+        >
           {{ dispatch.reason }}
         </p>
         <p

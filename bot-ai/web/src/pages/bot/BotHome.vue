@@ -101,10 +101,6 @@ const main = useMainBot(
 )
 /** 置顶入口的最近活动。 */
 const mainLatest = computed(() => main.turns.value.at(-1))
-/** 主对话候选先覆盖独立对话。 */
-const dispatchTargets = computed(() =>
-  view.value.catalog.filter((entry) => entry.kind === BotKind.Assistant)
-)
 /** 名称编辑弹窗开关。 */
 const renameOpen = ref(false)
 /** 未确认的新名称。 */
@@ -512,7 +508,6 @@ defineExpose({ returnToHistory })
         :name="mainName"
         :visible="mainSelected && conversationVisible"
         :turns="main.turns.value"
-        :targets="dispatchTargets"
         :can-create-bot="!loading && !loadError && !busy && !view.catalog.length"
         :error="main.error.value"
         :before="main.before.value"

@@ -223,7 +223,7 @@ type chatProfile struct {
 }
 
 // resolveReplyBots 根据会话类型选择回复者。群组授权来自数据库中当前成员列表。
-func resolveReplyBots(ctx context.Context, tx chatTransaction, owner chatProfile, targets []string, audience ChatAudience) ([]chatProfile, error) {
+func resolveReplyBots(ctx context.Context, reader chatReader, owner chatProfile, targets []string, audience ChatAudience) ([]chatProfile, error) {
 	all := audience == ChatAudienceAll
 	if owner.kind == bot.KindAssistant && len(targets) == 0 && !all {
 		return []chatProfile{owner}, nil
@@ -249,7 +249,7 @@ func resolveReplyBots(ctx context.Context, tx chatTransaction, owner chatProfile
 		if !all && !slices.Contains(members, memberID) {
 			return nil, fmt.Errorf("%w: 请选择当前群聊的成员", bot.ErrInput)
 		}
-		member, err := tx.reader.profile(ctx, memberID)
+		member, err := reader.profile(ctx, memberID)
 		if errors.Is(err, bot.ErrMissing) || (err == nil && member.kind != bot.KindAssistant) {
 			return nil, fmt.Errorf("%w: 该群成员已不可用", bot.ErrInput)
 		}
@@ -262,7 +262,7 @@ func resolveReplyBots(ctx context.Context, tx chatTransaction, owner chatProfile
 }
 
 // start 原子确认 Bot、会话、配置和输入，保存本轮的回复占位和新增正文。
-func (chat *ChatService) start(ctx context.Context, botID string, input TurnInput, targets []string) (chatSnapshot, error) {
+func (chat *ChatService) start(ctx context.Context, botID string, input TurnInput, targets []string, decision group.Decision) (chatSnapshot, error) {
 	var snapshot chatSnapshot
 	err := chat.repository.write(ctx, func(tx chatTransaction) error {
 		owner, err := tx.reader.profile(ctx, botID)
@@ -285,7 +285,7 @@ func (chat *ChatService) start(ctx context.Context, botID string, input TurnInpu
 				return fmt.Errorf("%w: 仅群聊支持自动调度", bot.ErrInput)
 			}
 			if input.GroupSourceID != "" {
-				snapshot.source, err = tx.groupSource(ctx, botID, input.ConversationID, input.GroupSourceID, input.GroupRetryReplyID)
+				snapshot.source, err = tx.reader.groupSource(ctx, botID, input.ConversationID, input.GroupSourceID, input.GroupRetryReplyID)
 				if err != nil {
 					return err
 				}
@@ -295,42 +295,37 @@ func (chat *ChatService) start(ctx context.Context, botID string, input TurnInpu
 					snapshot.retryOf = snapshot.source.retryOf
 				}
 			}
-			if len(targets) == 0 {
-				audience = ChatAudienceAll
-			}
-		}
-		actors, err := resolveReplyBots(ctx, tx, owner, targets, audience)
-		if err != nil {
-			return err
 		}
 		var plan []group.Assignment
+		var actors []chatProfile
 		if automatic {
-			var phase conversation.GroupPhase
+			phase, explanation := decision.Phase, decision.Reply
+			plan = decision.Assignments
 			task := input.Text
 			if snapshot.source.remaining != "" {
 				task = snapshot.source.remaining
 			}
 			if len(targets) > 0 {
-				phase = conversation.GroupRouting
-				for index := range actors {
-					plan = append(plan, group.Assignment{Index: index, Task: group.TaskExcerpt(task)})
+				phase, explanation = conversation.GroupRouting, ""
+				plan = nil
+				for _, memberID := range targets {
+					plan = append(plan, group.Assignment{MemberID: memberID, Task: group.TaskExcerpt(task)})
 				}
-			} else {
-				members := make([]group.Member, len(actors))
-				for index, actor := range actors {
-					members[index] = group.Member{ID: actor.speaker.ID, Name: actor.speaker.Name, Purpose: actor.purpose}
+			} else if len(plan) > 0 {
+				targets = make([]string, 0, len(plan))
+				for _, assignment := range plan {
+					targets = append(targets, assignment.MemberID)
 				}
-				plan, phase = group.Plan(task, members)
+				// 分工详情使用已核验的步骤，避免把模型的建议说明当成交付结论。
+				explanation = ""
 			}
-			snapshot.dispatch = &conversation.GroupDispatch{Phase: phase, Steps: []conversation.GroupStep{}}
-			if phase == conversation.GroupNeedsMember {
-				snapshot.dispatch.Reason = "未能确定合适的成员，请指定 @ 成员。"
+			snapshot.dispatch = &conversation.GroupDispatch{Phase: phase, Steps: []conversation.GroupStep{}, Reason: explanation}
+		}
+		if !automatic || len(targets) > 0 {
+			actors, err = resolveReplyBots(ctx, tx.reader, owner, targets, audience)
+			if err != nil {
+				return err
 			}
-			plannedActors := make([]chatProfile, 0, len(plan))
-			for _, entry := range plan {
-				plannedActors = append(plannedActors, actors[entry.Index])
-			}
-			actors = plannedActors
 		}
 		if input.Runtime != nil {
 			if !bot.ValidProvider(input.Runtime.Provider) || (input.Runtime.ConnectionID != "" && len(input.Runtime.ConnectionID) != 36) {
@@ -406,7 +401,7 @@ func (chat *ChatService) start(ctx context.Context, botID string, input TurnInpu
 			snapshot.replies = append(snapshot.replies, chatReply{TurnReply: TurnReply{ID: id, Speaker: actor.speaker}, revision: actor.revision, instructions: instructions, provider: actor.provider, usageCLI: aiprofile.UsageCatalogID(actor.provider, actor.connectionID), model: model, connectionVersion: version, resourceConnection: resourceConnection})
 		}
 		snapshot.userText = mentions.String() + input.Text
-		duplicate, err := tx.hasTurn(ctx, input.ID)
+		duplicate, err := tx.reader.hasTurn(ctx, input.ID)
 		if err != nil {
 			return err
 		}
@@ -472,7 +467,7 @@ func (chat *ChatService) start(ctx context.Context, botID string, input TurnInpu
 				log.Print("Bot 上下文摘要暂不可用，使用近期原文")
 				summary = compaction.Snapshot{}
 			}
-			previous, err := tx.priorMessages(ctx, snapshot.conversation, summary.Through, before, snapshot.quotedMessageID)
+			previous, err := tx.reader.priorMessages(ctx, snapshot.conversation, summary.Through, before, snapshot.quotedMessageID)
 			if err != nil {
 				return err
 			}
@@ -481,7 +476,7 @@ func (chat *ChatService) start(ctx context.Context, botID string, input TurnInpu
 		}
 		// 显式引用属于本次输入。关闭普通历史仍保留引用，且去重时不改变历史窗口的截止位置。
 		if snapshot.quotedMessageID != "" {
-			quote, err := tx.quotedText(ctx, snapshot.conversation, snapshot.quotedMessageID, before)
+			quote, err := tx.reader.quotedText(ctx, snapshot.conversation, snapshot.quotedMessageID, before)
 			if err != nil {
 				return err
 			}
