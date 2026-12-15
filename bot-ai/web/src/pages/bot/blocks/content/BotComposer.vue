@@ -30,7 +30,7 @@ import {
   AttachmentMedia,
   AttachmentTitle
 } from '@/components/ui/attachment'
-import { InputGroupAddon } from '@/components/ui/input-group'
+import BotComposerFooter from './BotComposerFooter.vue'
 import { ChatAudience } from '@/services/chat'
 import { botImageByteLimit, isImageFile } from '@/services/bot-images'
 import { ImageDraftState, type BotImageDraft } from '../../composables/useBotImageDrafts'
@@ -712,82 +712,80 @@ async function submitFromInput(): Promise<void> {
           ><BotIcon name="target" :size="14" />做到完成 ×</Button
         >
       </div>
-      <InputGroupAddon align="block-end" class="justify-between gap-3 p-0">
-        <div class="flex min-w-0 flex-wrap items-center gap-1">
-          <ConversationActionsMenu
-            ref="workspaceActions"
-            :actions="actions"
-            :disabled="!canEdit || !!groupSource"
-          />
-          <span
-            v-if="worktree"
-            class="inline-flex items-center gap-1 rounded-[5px] bg-surface px-2 py-1 text-[11px] text-muted-foreground"
-            :title="worktree"
-            ><Layers class="size-3.5" />当前独立工作区</span
-          >
-          <BotEmojiPicker
-            :disabled="!canEdit || !!groupSource"
-            @insert="insertEmoji"
-            @restore-focus="focusInput"
-          />
-          <div v-if="suggestedMember" class="flex min-w-0 items-center gap-1">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              :disabled="!canEdit"
-              @click="emit('confirmSuggestedMember')"
-              >建议 @{{ suggestedMember.name }}</Button
-            >
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label="移除建议成员"
-              :disabled="!canEdit"
-              @click="emit('dismissSuggestedMember')"
-              ><X class="size-4"
-            /></Button>
-          </div>
+      <BotComposerFooter :can-send="canSend">
+        <ConversationActionsMenu
+          ref="workspaceActions"
+          :actions="actions"
+          :disabled="!canEdit || !!groupSource"
+        />
+        <span
+          v-if="worktree"
+          class="inline-flex items-center gap-1 rounded-[5px] bg-surface px-2 py-1 text-[11px] text-muted-foreground"
+          :title="worktree"
+          ><Layers class="size-3.5" />当前独立工作区</span
+        >
+        <BotEmojiPicker
+          :disabled="!canEdit || !!groupSource"
+          @insert="insertEmoji"
+          @restore-focus="focusInput"
+        />
+        <div v-if="suggestedMember" class="flex min-w-0 items-center gap-1">
           <Button
-            v-if="audience === ChatAudience.All"
-            type="button"
-            variant="secondary"
-            size="sm"
-            :disabled="!canEdit"
-            :aria-label="'移除 @' + allLabel"
-            @click="audience = undefined"
-          >
-            <span>@{{ allLabel }}</span><span aria-hidden="true">×</span>
-          </Button>
-          <Button
-            v-for="member in selected"
-            :key="member.id"
-            type="button"
-            variant="secondary"
-            size="sm"
-            class="max-w-full"
-            :disabled="!canEdit"
-            :aria-label="'移除 @' + member.name"
-            @click="removeMember(member.id)"
-          >
-            <span class="truncate">@{{ member.name }}</span><span aria-hidden="true">×</span>
-          </Button>
-          <Button
-            v-if="members"
             type="button"
             variant="outline"
             size="sm"
             :disabled="!canEdit"
-            :aria-expanded="pickerOpen"
-            :aria-controls="pickerOpen ? listId : undefined"
-            aria-haspopup="listbox"
-            @click="togglePicker"
+            @click="emit('confirmSuggestedMember')"
+            >建议 @{{ suggestedMember.name }}</Button
           >
-            @ 选择成员
-          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="移除建议成员"
+            :disabled="!canEdit"
+            @click="emit('dismissSuggestedMember')"
+            ><X class="size-4"
+          /></Button>
         </div>
-        <div class="flex shrink-0 items-center gap-1">
+        <Button
+          v-if="audience === ChatAudience.All"
+          type="button"
+          variant="secondary"
+          size="sm"
+          :disabled="!canEdit"
+          :aria-label="'移除 @' + allLabel"
+          @click="audience = undefined"
+        >
+          <span>@{{ allLabel }}</span><span aria-hidden="true">×</span>
+        </Button>
+        <Button
+          v-for="member in selected"
+          :key="member.id"
+          type="button"
+          variant="secondary"
+          size="sm"
+          class="max-w-full"
+          :disabled="!canEdit"
+          :aria-label="'移除 @' + member.name"
+          @click="removeMember(member.id)"
+        >
+          <span class="truncate">@{{ member.name }}</span><span aria-hidden="true">×</span>
+        </Button>
+        <Button
+          v-if="members"
+          type="button"
+          variant="outline"
+          size="sm"
+          :disabled="!canEdit"
+          :aria-expanded="pickerOpen"
+          :aria-controls="pickerOpen ? listId : undefined"
+          aria-haspopup="listbox"
+          @click="togglePicker"
+        >
+          @ 选择成员
+        </Button>
+        <template #beforeSend>
           <Button
             v-if="canStopGroup"
             size="sm"
@@ -799,17 +797,8 @@ async function submitFromInput(): Promise<void> {
           >
             <BotIcon name="action-stop" :size="16" />{{ stoppingGroup ? '正在停止…' : '停止执行' }}
           </Button>
-          <Button
-            size="sm"
-            type="submit"
-            :disabled="!canSend"
-            class="rounded-md disabled:bg-hover disabled:text-muted-foreground disabled:opacity-100"
-            aria-label="发送消息"
-          >
-            <ConversationFileIcon name="send" />发送
-          </Button>
-        </div>
-      </InputGroupAddon>
+        </template>
+      </BotComposerFooter>
     </ConversationComposer>
     <p class="flex justify-between gap-2 text-[11px] leading-[18px] text-dim">
       <span>Enter 发送 · Shift+Enter 换行</span
@@ -819,14 +808,6 @@ async function submitFromInput(): Promise<void> {
 </template>
 
 <style scoped>
-.bot-chat-composer {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  flex-shrink: 0;
-  gap: 8px;
-  margin-block: 10px 24px;
-}
 .bot-composer-surface:has(.bot-member-picker) {
   border-color: var(--primary);
   box-shadow: none;

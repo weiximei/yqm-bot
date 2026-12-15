@@ -22,6 +22,10 @@ import {
 import BotHomeHeader from './blocks/header/BotHomeHeader.vue'
 import BotSidebar from './blocks/navigation/BotSidebar.vue'
 import BotWelcome from './blocks/content/BotWelcome.vue'
+import MainBotConversation from './blocks/main/MainBotConversation.vue'
+import MainBotRename from './blocks/main/MainBotRename.vue'
+import { useMainBot } from './composables/useMainBot'
+import { MainBotPhase, type MainBotStep } from '@/services/main-bot'
 import BotConfigurationDialog from './blocks/overlays/BotConfigurationDialog.vue'
 import BotDeleteDialog from './blocks/overlays/BotDeleteDialog.vue'
 import BotGroupDialog from './blocks/overlays/BotGroupDialog.vue'
@@ -68,6 +72,110 @@ const collapsed = ref(false)
 const narrow = useMediaQuery('(max-width: 640px)')
 /** 只有当前工作台和当前对话可见时，允许界面更新焦点与阅读位置。 */
 const conversationVisible = computed(() => props.active && (!narrow.value || collapsed.value))
+/** 浏览器保存的上次内置会话选择键。 */
+const mainSelectionKey = 'yqm-bot.main-conversation.selected'
+
+/** 尽早恢复用户保存的页面选择，存储异常时回到服务端选择。
+ * @returns 用户上次是否显式打开了主对话。
+ */
+function readMainSelection(): boolean {
+  try {
+    return localStorage.getItem(mainSelectionKey) === 'true'
+  } catch {
+    return false
+  }
+}
+
+/** 主对话是本窗口最近一次显式选择。 */
+const mainPicked = ref(readMainSelection())
+/** 主对话使用当前名称，加载前沿用系统默认值。 */
+const mainName = computed(() => main.profile.value?.displayName ?? 'YQM Bot')
+/** 没有既有 Bot 选择时默认打开内置主对话。 */
+const mainSelected = computed(
+  () => mainPicked.value || (!loading.value && !loadError.value && !selectedId.value)
+)
+/** 主对话的名称和真实任务历史。 */
+const main = useMainBot(
+  computed(() => props.active),
+  mainSelected
+)
+/** 置顶入口的最近活动。 */
+const mainLatest = computed(() => main.turns.value.at(-1))
+/** 主对话候选先覆盖独立对话。 */
+const dispatchTargets = computed(() =>
+  view.value.catalog.filter((entry) => entry.kind === BotKind.Assistant)
+)
+/** 名称编辑弹窗开关。 */
+const renameOpen = ref(false)
+/** 未确认的新名称。 */
+const renameText = ref('')
+/** 打开编辑时保存的版本。 */
+const renameRevision = ref(0)
+/** 名称提交中禁止重复提交。 */
+const renameBusy = ref(false)
+/** 名称保存失败原因。 */
+const renameError = ref('')
+
+/** 记录显式会话选择，存储不可用时仍可以在本窗口切换。
+ * @param picked 是否打开固定主对话。
+ */
+function setMainPicked(picked: boolean): void {
+  mainPicked.value = picked
+  try {
+    if (picked) localStorage.setItem(mainSelectionKey, 'true')
+    else localStorage.removeItem(mainSelectionKey)
+  } catch {
+    // 本窗口选择已生效。
+  }
+}
+
+/** 显式打开置顶对话，窄屏收起侧栏。 */
+function openMainBot(): void {
+  setMainPicked(true)
+  if (narrow.value) collapsed.value = true
+}
+
+/** 使用当前名称和修订打开编辑对话框。 */
+function openMainBotRename(): void {
+  const profile = main.profile.value
+  if (!profile) return
+  renameText.value = profile.displayName
+  renameRevision.value = profile.nameRevision
+  renameError.value = ''
+  renameOpen.value = true
+}
+
+/** 保存新名称，失败时保留用户的输入。 */
+async function saveMainBotName(): Promise<void> {
+  if (renameBusy.value) return
+  renameBusy.value = true
+  renameError.value = ''
+  try {
+    await main.rename(renameText.value, renameRevision.value)
+    if (!lifetime.signal.aborted) renameOpen.value = false
+  } catch (failure) {
+    if (!lifetime.signal.aborted) {
+      renameError.value = failure instanceof Error ? failure.message : '无法保存主 Bot 名称'
+      renameRevision.value = main.profile.value?.nameRevision ?? renameRevision.value
+    }
+  } finally {
+    if (!lifetime.signal.aborted) renameBusy.value = false
+  }
+}
+
+/** 打开派发实际执行的原 Bot 对话。
+ * @param step 已受理、具备目标会话地址的任务。
+ */
+async function locateMainBotTask(step: MainBotStep): Promise<void> {
+  if (!step.conversationId) return
+  try {
+    await returnToHistory({ id: step.conversationId, botId: step.targetId })
+  } catch (failure) {
+    if (!lifetime.signal.aborted)
+      notice.value = failure instanceof Error ? failure.message : '无法打开原对话'
+  }
+}
+
 /** 保留选中的对话和仍有工作的实例，按身份固定渲染顺序以保护键盘焦点。 */
 const conversationBots = computed(() =>
   [...new Set([...retainedThreads.keys(), selectedId.value])].sort().flatMap((id) => {
@@ -223,6 +331,7 @@ async function selectEntry(id: string): Promise<void> {
   await perform(async () => {
     await selectBot(id, lifetime.signal)
     if (lifetime.signal.aborted) return
+    setMainPicked(false)
     historyLocation.value = undefined
     selectedId.value = id
     if (narrow.value) collapsed.value = true
@@ -250,6 +359,7 @@ async function returnToHistory(entry: Pick<HistoryEntry, 'id' | 'botId'>): Promi
     if (lifetime.signal.aborted) return
     if (loadError.value || !index.value.has(location.botId))
       throw new Error(loadError.value || '原会话已保存，暂时未能刷新工作台。')
+    setMainPicked(false)
     historyLocation.value = location
     selectedId.value = location.botId
     if (narrow.value) collapsed.value = true
@@ -296,7 +406,10 @@ async function saveConfiguration(configuration: BotConfiguration): Promise<void>
     await library.reload()
     if (creating && !lifetime.signal.aborted) {
       const created = view.value.catalog.find((bot) => bot.name === configuration.name.trim())
-      if (created) selectedId.value = created.id
+      if (created) {
+        setMainPicked(false)
+        selectedId.value = created.id
+      }
     }
   })
 }
@@ -338,6 +451,21 @@ watch(busy, (writing) => {
 watch(dialog, (current, prior) => {
   if (current === null && prior !== null) operationError.value = ''
 })
+/** 已受理或完成的下游轮次变化时刷新普通 Bot 的消息预览。 */
+const delegatedActivity = computed(() =>
+  main.turns.value
+    .flatMap((turn) =>
+      (turn.steps ?? []).flatMap((step) =>
+        step.conversationId && ![MainBotPhase.Queued, MainBotPhase.Waiting].includes(step.phase)
+          ? [step.id + ':' + step.phase]
+          : []
+      )
+    )
+    .join(',')
+)
+watch(delegatedActivity, (current, previous) => {
+  if (current !== previous) return refreshHistory()
+})
 onMounted(library.reload)
 onScopeDispose(() => lifetime.abort())
 /** 允许应用外壳从 Agent 历史打开已有的 Bot 对话。 */
@@ -349,7 +477,7 @@ defineExpose({ returnToHistory })
     <BotHomeHeader
       :collapsed="collapsed"
       :active="active"
-      :group-name="selected?.kind === BotKind.Group ? selected.name : ''"
+      :group-name="!mainSelected && selected?.kind === BotKind.Group ? selected.name : ''"
       :group-summary="groupSummary"
       @toggle="collapsed = !collapsed"
     />
@@ -361,8 +489,14 @@ defineExpose({ returnToHistory })
         :filtered="visible"
         :unread-count="view.unreadCount"
         :activities="activities"
-        :selected-id="selectedId"
+        :selected-id="mainSelected ? '' : selectedId"
+        :main-name="mainName"
+        :main-selected="mainSelected"
+        :main-editable="!!main.profile.value"
+        :main-preview="mainLatest?.reply || mainLatest?.text || ''"
         :loading="loading"
+        @main-select="openMainBot"
+        @main-rename="openMainBotRename"
         :busy="busy"
         :error="loadError"
         @filter="library.applyFilter"
@@ -373,11 +507,25 @@ defineExpose({ returnToHistory })
         @delete="openDelete"
         @create="openCreate"
       />
+      <MainBotConversation
+        v-show="mainSelected && conversationVisible"
+        :name="mainName"
+        :visible="mainSelected && conversationVisible"
+        :turns="main.turns.value"
+        :targets="dispatchTargets"
+        :error="main.error.value"
+        :before="main.before.value"
+        :paging="main.paging.value"
+        :refresh="main.refresh"
+        @older="main.loadOlder"
+        @locate="locateMainBotTask"
+        @settings="emit('openSettings')"
+      />
       <BotWelcome
         :selected-id="selectedId"
         :bots="conversationBots"
         :catalog="view.catalog"
-        :visible="conversationVisible"
+        :visible="conversationVisible && !mainSelected"
         :busy="busy"
         :loading="loading"
         :error="loadError"
@@ -393,6 +541,13 @@ defineExpose({ returnToHistory })
         @testing-settings="emit('testingSettings')"
       />
     </div>
+    <MainBotRename
+      v-model:open="renameOpen"
+      v-model:name="renameText"
+      :busy="renameBusy"
+      :error="renameError"
+      @save="saveMainBotName"
+    />
     <HistoryDrawer
       v-model="historyOpen"
       :project-bot-id="selected?.id ?? ''"

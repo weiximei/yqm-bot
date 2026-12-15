@@ -1,0 +1,83 @@
+package mainbot
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/storage/sqlite"
+)
+
+// TestMainBotMigrationAndRecovery 核对 v33 原库升级、两张表的公共字段以及运行恢复去重。
+func TestMainBotMigrationAndRecovery(t *testing.T) {
+	ctx, root := t.Context(), t.TempDir()
+	db, err := sqlite.Open(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `DROP TABLE main_bot_turns; DROP TABLE main_bot_profiles; PRAGMA user_version=33`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = sqlite.Open(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	for _, table := range []string{"main_bot_profiles", "main_bot_turns"} {
+		var count int
+		err := db.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info(?) WHERE
+			(name='id' AND type='TEXT' AND pk=1)
+			OR (name='revision' AND type='TEXT' AND [notnull]=1)
+			OR (name IN ('create_by','update_by','remark') AND type='TEXT' AND [notnull]=0)
+			OR (name IN ('create_time','update_time') AND type='INTEGER' AND [notnull]=1)
+			OR (name IN ('del_flag','status') AND type='TEXT' AND [notnull]=1 AND trim(dflt_value,char(39)||char(34))='0')
+			OR (name='tenant_id' AND type='TEXT' AND [notnull]=1 AND trim(dflt_value,char(39)||char(34))='000000')
+			OR (name='order_num' AND type='INTEGER' AND [notnull]=1 AND dflt_value='0')`, table).Scan(&count)
+		if err != nil || count != 11 {
+			t.Fatalf("%s 公共字段有误: %d %v", table, count, err)
+		}
+	}
+	repo := NewRepository(db)
+	if err := repo.initialize(ctx); err != nil {
+		t.Fatal(err)
+	}
+	profile, err := repo.profile(ctx)
+	if err != nil || profile.Name != "YQM Bot" || profile.Revision != 1 {
+		t.Fatalf("没有初始化默认会话: %+v %v", profile, err)
+	}
+	if err := repo.rename(ctx, "工作室", profile.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.rename(ctx, "过期命名", profile.Revision); !errors.Is(err, ErrConflict) {
+		t.Fatalf("应拒绝过期命名: %v", err)
+	}
+	input := Input{ID: uuid.NewString(), Text: "安排任务", TargetID: uuid.NewString(), NewConversation: true}
+	if fresh, err := repo.accept(ctx, input); !fresh || err != nil {
+		t.Fatalf("首次受理失败: %v %v", fresh, err)
+	}
+	if fresh, err := repo.accept(ctx, input); fresh || err != nil {
+		t.Fatalf("重复受理错误: %v %v", fresh, err)
+	}
+	input.NewConversation = false
+	if _, err := repo.accept(ctx, input); !errors.Is(err, ErrConflict) {
+		t.Fatalf("重复 ID 内容变化应冲突: %v", err)
+	}
+	if err := repo.save(ctx, Turn{ID: input.ID, Phase: Running, Steps: []Step{{Phase: Running, Result: "已保存的结果"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.initialize(ctx); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := repo.profile(ctx)
+	if err != nil || saved.Name != "工作室" || saved.ID != profile.ID {
+		t.Fatalf("初始化覆盖了已有身份或名称: %+v %v", saved, err)
+	}
+	turns, _, err := repo.turns(ctx, 0)
+	if err != nil || len(turns) != 1 || turns[0].Phase != Unknown || turns[0].Steps[0].Result != "已保存的结果" {
+		t.Fatalf("恢复覆盖已写结果或导致任务重复: %+v %v", turns, err)
+	}
+}

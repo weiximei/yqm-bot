@@ -34,9 +34,14 @@ import {
 } from '../../types'
 import BotIcon from '../shared/BotIcon.vue'
 import BotListItem from './BotListItem.vue'
+import MainBotEntry from './MainBotEntry.vue'
 
 /** 受控列表和计数由服务提供，组件不修改记录。 */
 const props = defineProps<{
+  /** 内置主对话名称。 */ mainName: string
+  /** 主对话是否选中。 */ mainSelected: boolean
+  /** 是否已读取可编辑配置。 */ mainEditable: boolean
+  /** 最新主对话消息摘要，空时无预览。 */ mainPreview: string
   /** 首次加载中。 */ loading: boolean
   /** 持久化操作进行中。 */ busy: boolean
   /** 读取错误，空串表示成功。 */ error: string
@@ -51,6 +56,8 @@ const props = defineProps<{
 }>()
 /** 侧栏仅派发交互，业务操作由 Go 完成。 */
 const emit = defineEmits<{
+  /** 打开主对话。 */ mainSelect: []
+  /** 编辑主对话名称。 */ mainRename: []
   /** 重新请求。 */ retry: []
   /** 当前筛选输入。 */ filter: [value: BotListFilter]
   /** 已读动作。 */ unread: [id: string, value: boolean]
@@ -192,6 +199,14 @@ watch([search, unreadOnly, kindFilter, providerFilter], ([query, unreadOnly, kin
         </PopoverContent>
       </Popover>
     </div>
+    <MainBotEntry
+      :name="mainName"
+      :selected="mainSelected"
+      :editable="mainEditable"
+      :preview="mainPreview"
+      @select="emit('mainSelect')"
+      @rename="emit('mainRename')"
+    />
     <div
       v-if="hasFilters"
       class="flex shrink-0 items-center justify-between px-1 text-[11px] leading-[18px] text-muted-foreground"

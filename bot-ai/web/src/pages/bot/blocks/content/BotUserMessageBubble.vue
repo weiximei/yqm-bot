@@ -8,7 +8,7 @@ import BotMessageSourceBar from './BotMessageSource.vue'
 
 /** 对话区持有的公开消息、图片和来源。 */
 defineProps<{
-  /** 图片预览与下载的 Bot 归属。 */ botId: string
+  /** 图片预览与下载的 Bot 归属。纯文本消息可以省略。 */ botId?: string
   /** 用户原文，允许空正文的纯图片消息。 */ body: string
   /** 本消息的公开来源，旧记录可省略。 */ source?: BotMessageSource
   /** 用户主动附带的旧消息。 */ quote?: BotMessageQuote
@@ -39,7 +39,7 @@ const emit = defineEmits<{
         @locate="emit('locate', quote)"
       />
       <p v-if="body" class="whitespace-pre-wrap wrap-anywhere">{{ body }}</p>
-      <BotMessageImages v-if="images?.length" :bot-id="botId" :images="images" />
+      <BotMessageImages v-if="botId && images?.length" :bot-id="botId" :images="images" />
     </BubbleContent>
   </Bubble>
 </template>

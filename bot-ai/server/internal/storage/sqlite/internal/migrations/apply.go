@@ -13,7 +13,7 @@ const (
 	// ApplicationID 是 Go Server 库的固定标识 YQMS。
 	ApplicationID = 0x59514D53
 	// Version 是当前可读写的 SQLite schema 版本。
-	Version = 33
+	Version = 34
 )
 
 // initialSchema 仅应用于未初始化的空库，与版本 1 一起提交。
@@ -215,6 +215,11 @@ func Apply(ctx context.Context, db *sql.DB) (err error) {
 	}
 	if version < 33 {
 		if err := migrateMCPServersV33(ctx, tx); err != nil {
+			return err
+		}
+	}
+	if version < 34 {
+		if err := migrateMainBotV34(ctx, tx); err != nil {
 			return err
 		}
 	}

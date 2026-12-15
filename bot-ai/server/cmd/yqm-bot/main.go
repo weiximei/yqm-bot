@@ -31,6 +31,7 @@ import (
 	botchat "git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/bot/chat"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/bot/desktopimport"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/bot/history"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/bot/mainbot"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/chatresources"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/conversation"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/conversation/visualization"
@@ -265,6 +266,13 @@ func runCycle(ctx context.Context, listener net.Listener, dataDir, webDir, contr
 		chat.CloseToolAuth()
 		return db.Close()
 	}
+	mainBot, err := mainbot.New(ctx, mainbot.NewRepository(db), library, chat, historyService, streams, budget, func(ctx context.Context) (ai.Model, error) {
+		resolved, err := aiRuntime.Resolve(ctx, db, aiprofile.Selection{}, ai.AccessRestricted)
+		return resolved.Model, err
+	})
+	if err != nil {
+		return errors.Join(err, closeDatabase())
+	}
 	agents := agent.NewWithRuntime(agent.NewRepository(db), aiRuntime)
 	agents.SetChatResources(resources)
 	projects := workspace.New(db)
@@ -279,7 +287,7 @@ func runCycle(ctx context.Context, listener net.Listener, dataDir, webDir, contr
 	})
 	server := &http.Server{
 		Handler: httpapi.New(listener.Addr().String(), db.PingContext, assets, httpapi.Services{
-			Streams: streams, Testing: testingService, Library: library, History: historyService, Chat: chat, Agents: agents,
+			Streams: streams, MainBot: mainBot, Testing: testingService, Library: library, History: historyService, Chat: chat, Agents: agents,
 			Workspaces: projects, Git: git, ReviewComments: comments.New(db, projects, git, agents), DataDir: dataDir, PersonalProfile: profile.New(db), Usage: usage.New(db),
 			MCPServers: mcpService, Skills: skillLibrary, Visualizations: visualizations,
 			Budget: budget, Releases: releases, Installations: installations, ServerConfig: settings, Restart: restart,

@@ -16,6 +16,8 @@ const (
 	StreamAgent StreamScope = "agent"
 	// StreamSkill 区分独立的个人 Skill 创建任务。
 	StreamSkill StreamScope = "skill"
+	// StreamMainBot 登记内置主 Bot 的服务周期任务。
+	StreamMainBot StreamScope = "main-bot"
 )
 
 // StreamKey 是本次受理和只读订阅所使用的稳定身份。

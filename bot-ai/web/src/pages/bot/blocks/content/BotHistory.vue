@@ -2654,13 +2654,6 @@ onScopeDispose(() => {
   flex: 1;
   min-height: 0;
 }
-.bot-history {
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  flex-direction: column;
-}
 @media (min-width: 1280px) {
   :global(
     body:has(.worktree-review-drawer[data-state='open']) .bot-history > :not(.bot-history-toolbar)
@@ -2668,72 +2661,9 @@ onScopeDispose(() => {
     margin-inline-end: var(--worktree-review-width);
   }
 }
-.bot-history-toolbar {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 12px;
-  min-height: 60px;
-  padding-inline: clamp(12px, 3.6vw, 52px);
-}
-.bot-history-toolbar:has(.bot-group-members) {
-  justify-content: space-between;
-}
-.bot-history-transcript {
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
-  padding: 4px 0 24px;
-}
-/* 单页仅有服务限定的消息数，使用实际高度以恢复引用与阅读位置。 */
-.bot-history-transcript :deep([data-slot='message-scroller-item']) {
-  content-visibility: visible;
-  contain-intrinsic-size: none;
-}
-.bot-history-message {
-  display: grid;
-  grid-template-columns: 40px minmax(0, 1fr);
-  align-items: start;
-  gap: 16px;
-  min-width: 0;
-  font-size: 14px;
-  line-height: 24px;
-}
-.bot-history-message > .bot-message-content {
-  grid-column: 2;
-}
-.bot-history-message:not(:has(> .bot-history-avatar)) > .bot-message-content,
-.bot-history-message > .bot-result-card,
-.bot-history-message > .bot-permission-card {
-  grid-column: 1 / -1;
-}
 .bot-history-body {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-.bot-history-message :deep(.bot-runtime-markdown) {
-  line-height: 24px;
-}
-.bot-history-message :deep(.bot-runtime-markdown h1),
-.bot-history-message :deep(.bot-runtime-markdown h2) {
-  font-size: 20px;
-  font-weight: 500;
-  line-height: 30px;
-}
-.bot-history-message :deep(.bot-runtime-markdown h3) {
-  font-weight: 500;
-  line-height: 26px;
-}
-.bot-history-message :deep(.bot-runtime-markdown li + li) {
-  margin-top: 4px;
-}
-.bot-history-user {
-  display: block;
-  align-self: flex-end;
-  width: fit-content;
-  max-width: min(640px, 100%);
-  border-radius: calc(var(--radius) + 4px);
 }
 .bot-history-highlight {
   outline: 2px solid var(--ring);

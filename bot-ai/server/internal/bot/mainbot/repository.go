@@ -1,0 +1,130 @@
+package mainbot
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"time"
+)
+
+// profileID 是独立于名称的本机单例 UUID。
+const profileID = "cddd0711-1489-411a-8323-a18445006117"
+
+// Repository 管理主对话快照，不持有运行上下文。
+type Repository struct {
+	// db 是当前本机工作台的业务数据库。
+	db *sql.DB
+}
+
+// NewRepository 使用当前本机 SQLite 建立主对话读写边界。
+//
+//	repository := mainbot.NewRepository(db)
+func NewRepository(db *sql.DB) Repository { return Repository{db: db} }
+
+// initialize 建立默认名称。未启动的记录视为中断，可能已执行的记录等待核对。
+func (r Repository) initialize(ctx context.Context) error {
+	now := time.Now().UnixMilli()
+	_, err := r.db.ExecContext(ctx, `INSERT INTO main_bot_profiles(id,display_name,create_time,update_time) VALUES(?,'YQM Bot',?,?) ON CONFLICT(id) DO NOTHING`, profileID, now, now)
+	if err != nil {
+		return err
+	}
+	_, err = r.db.ExecContext(ctx, `UPDATE main_bot_turns SET phase=CASE WHEN phase=? THEN ? ELSE ? END,update_time=? WHERE phase IN (?,?,?)`, Queued, Interrupted, Unknown, now, Queued, Running, Waiting)
+	return err
+}
+
+// profile 读取稳定身份及用户当前名称。
+func (r Repository) profile(ctx context.Context) (Profile, error) {
+	var profile Profile
+	err := r.db.QueryRowContext(ctx, "SELECT id,display_name,revision FROM main_bot_profiles WHERE id=?", profileID).
+		Scan(&profile.ID, &profile.Name, &profile.Revision)
+	return profile, err
+}
+
+// rename 用名称修订阻止多个窗口覆盖较新的编辑。
+func (r Repository) rename(ctx context.Context, name string, revision int) error {
+	result, err := r.db.ExecContext(ctx, `UPDATE main_bot_profiles SET display_name=?,revision=CAST(revision AS INTEGER)+1,update_time=? WHERE id=? AND revision=?`,
+		name, time.Now().UnixMilli(), profileID, revision)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err == nil && count == 0 {
+		return ErrConflict
+	}
+	return err
+}
+
+// accept 先持久化一次用户提交。启动前失败的记录使用同一次身份继续。
+func (r Repository) accept(ctx context.Context, input Input) (bool, error) {
+	now := time.Now().UnixMilli()
+	result, err := r.db.ExecContext(ctx, `INSERT INTO main_bot_turns(id,body,target_id,conversation_id,new_conversation,snapshot,phase,create_time,update_time)
+		VALUES(?,?,?,?,?, '{}',?,?,?) ON CONFLICT(id) DO NOTHING`, input.ID, input.Text, input.TargetID, input.ConversationID, input.NewConversation, Queued, now, now)
+	if err != nil {
+		return false, err
+	}
+	count, err := result.RowsAffected()
+	if err != nil || count != 0 {
+		return count != 0, err
+	}
+	var prior Input
+	err = r.db.QueryRowContext(ctx, "SELECT body,target_id,conversation_id,new_conversation FROM main_bot_turns WHERE id=?", input.ID).
+		Scan(&prior.Text, &prior.TargetID, &prior.ConversationID, &prior.NewConversation)
+	if err == nil && (input.Text != prior.Text || input.TargetID != prior.TargetID || input.ConversationID != prior.ConversationID || input.NewConversation != prior.NewConversation) {
+		return false, ErrConflict
+	}
+	return false, err
+}
+
+// save 将同一执行者的公开任务状态和摘要原子替换。
+func (r Repository) save(ctx context.Context, turn Turn) error {
+	data, err := json.Marshal(turn)
+	if err != nil {
+		return err
+	}
+	_, err = r.db.ExecContext(ctx, "UPDATE main_bot_turns SET phase=?,snapshot=?,update_time=? WHERE id=?",
+		turn.Phase, string(data), time.Now().UnixMilli(), turn.ID)
+	return err
+}
+
+// turns 按持久行顺序读回最近对话，快照与真实终态分别取值。
+func (r Repository) turns(ctx context.Context, before int64) ([]Turn, int64, error) {
+	if before <= 0 {
+		before = 1<<63 - 1
+	}
+	rows, err := r.db.QueryContext(ctx, `SELECT rowid,id,body,create_time,phase,snapshot FROM main_bot_turns
+		WHERE rowid<? ORDER BY rowid DESC LIMIT 31`, before)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	turns := make([]Turn, 0, 30)
+	var cursor int64
+	for rows.Next() {
+		var sequence int64
+		var id, body, snapshot string
+		var at int64
+		var phase Phase
+		if err := rows.Scan(&sequence, &id, &body, &at, &phase, &snapshot); err != nil {
+			return nil, 0, err
+		}
+		if len(turns) == 30 {
+			return turns, cursor, nil
+		}
+		var turn Turn
+		if err := json.Unmarshal([]byte(snapshot), &turn); err != nil {
+			return nil, 0, err
+		}
+		turn.ID, turn.Text, turn.At, turn.Phase = id, body, at, phase
+		for index := range turn.Steps {
+			step := &turn.Steps[index]
+			if (phase == Unknown || phase == Interrupted) && (step.Phase == Running || step.Phase == Queued || step.Phase == Waiting) {
+				step.Phase = phase
+			}
+		}
+		if phase == Unknown {
+			turn.Reply = "上次服务退出时任务尚未确认结算。请先核对原对话已保存的结果。"
+		}
+		turns, cursor = append(turns, turn), sequence
+	}
+	return turns, 0, rows.Err()
+}

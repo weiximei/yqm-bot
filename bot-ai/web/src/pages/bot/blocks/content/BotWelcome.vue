@@ -57,7 +57,7 @@ const emit = defineEmits<{
     />
   </main>
   <main
-    v-if="!selectedId"
+    v-if="!selectedId && visible"
     class="bot-main items-center justify-center gap-4 px-4"
     aria-label="Bot 空列表"
   >

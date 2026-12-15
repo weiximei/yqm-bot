@@ -15,6 +15,7 @@ import (
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/bot/catalog"
 	botchat "git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/bot/chat"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/bot/history"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/bot/mainbot"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/conversation"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/conversation/visualization"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/httpapi/agentroutes"
@@ -73,6 +74,8 @@ const (
 
 // Services 是根命令装配的工作台业务与后台运行时。
 type Services struct {
+	// MainBot 提供本机置顶会话及任务派发。
+	MainBot *mainbot.Service
 	// Visualizations 提供历史回复中的交互式 HTML 快照。
 	Visualizations *visualization.Store
 	// Streams 使已受理的对话轮次独立于浏览器网络连接。
@@ -136,6 +139,7 @@ func New(host string, check func(context.Context) error, assets fs.FS, services 
 	testingroutes.Register(mux, services.Testing)
 	visualizationroutes.Register(mux, services.Visualizations)
 	transport.RegisterTurnStreams(mux, services.Streams)
+	botroutes.RegisterMainBot(mux, services.MainBot)
 	botroutes.Register(mux, services.Library, services.History, services.Chat, services.Streams)
 	var saveTerminalHistory terminalhistory.SaveHistory
 	if services.Agents != nil {
