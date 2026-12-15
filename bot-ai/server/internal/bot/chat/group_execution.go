@@ -51,7 +51,20 @@ func (chat *ChatService) sendAutomaticGroup(requestCtx context.Context, botID st
 	}
 	defer snapshot.releaseTask()
 	defer snapshot.releaseWorkspaces()
-	chat.captureTesting(ctx, snapshot, input)
+	localReply := chat.captureTesting(ctx, snapshot, input)
+	if localReply != "" {
+		// 原消息下显示工作台卡片，无需分派给会调用原生工具的成员。
+		started := TurnEvent{Kind: ChatStarted, ConversationID: snapshot.conversation, UserText: snapshot.userText, FirstSequence: snapshot.firstSequence}
+		storeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), turnSettlement)
+		defer stop()
+		if err := chat.repository.finishTurn(storeCtx, input.ID, TurnCompleted, nil); err != nil {
+			return err
+		}
+		if err := emit(started); err != nil {
+			return err
+		}
+		return emit(TurnEvent{Kind: ChatFinished, State: TurnCompleted})
+	}
 	runCtx, cancel := context.WithDeadline(ctx, snapshot.deadline)
 	defer cancel()
 	started := TurnEvent{Kind: ChatStarted, ConversationID: snapshot.conversation, UserText: snapshot.userText, FirstSequence: snapshot.firstSequence, RetryOf: snapshot.retryOf, Dispatch: cloneGroupDispatch(snapshot.dispatch), SourceID: snapshot.source.id, SourceSequence: snapshot.source.sequence}

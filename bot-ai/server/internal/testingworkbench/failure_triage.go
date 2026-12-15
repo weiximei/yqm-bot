@@ -291,8 +291,13 @@ func (s *Service) BuildDefectSummary(ctx context.Context, id string, coordinate 
 		}
 		point = points[at]
 	}
+	return DefectSummary{Text: defectText(run, point), ReportPath: runReportPath(run)}, nil
+}
+
+// runReportPath 生成当前运行的同源完整报告入口。
+func runReportPath(run Run) string {
 	query := url.Values{"workspace": {"testing"}, "section": {"report"}, "project": {run.Start.ProjectID}, "detail": {run.ID}}
-	return DefectSummary{Text: defectText(run, point), ReportPath: "/?" + query.Encode()}, nil
+	return "/?" + query.Encode()
 }
 
 // defectText 只输出报告元数据、固定分类和有限的数值诊断。

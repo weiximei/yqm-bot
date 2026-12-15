@@ -15,11 +15,15 @@ import { AgentTurnIssue, type AgentSession, type AgentTurn } from '@/services/ag
 import type { AgentLiveTurn } from '../../types'
 import { agentHistoryTurnState, agentRunPhase } from '../../run-status'
 import AgentBrand from '@/components/business/conversation/AgentBrand.vue'
+import ConversationRunCard from '@/components/business/testing/ConversationRunCard.vue'
+import { useConversationRuns } from '@/components/business/testing/useConversationRuns'
+import { TestSource } from '@/services/testing-types'
 import AgentRunStatus from './AgentRunStatus.vue'
 
 /** 当前会话消息及状态，不修改传入数据。 */
 const props = defineProps<{
   /** 当前已保存会话及归属。 */ session: AgentSession
+  /** 工作台可见时才读取会话测试进度。 */ active: boolean
   /** 连接或品牌的实际展示名。 */ label: string
   /** 已存轮次，时间递增。 */ turns: AgentTurn[]
   /** 当前浏览器的流式回复。 */ live?: AgentLiveTurn
@@ -32,6 +36,12 @@ const emit = defineEmits<{
 
 /** 显示实际受理及连接反馈，收到工具动作后即使还没有正文也进入处理阶段。 */
 const phase = computed(() => agentRunPhase(props.live))
+/** 当前 Agent 会话按原消息索引的运行提案与读取状态。 */
+const { runs, stale } = useConversationRuns(
+  TestSource.Agent,
+  () => props.session.id,
+  () => props.active
+)
 </script>
 
 <template>
@@ -44,6 +54,15 @@ const phase = computed(() => agentRunPhase(props.live))
       class="grid gap-4"
     >
       <p class="agent-message-request">{{ item.request }}</p>
+      <template v-for="proposal in [runs.get(item.id)]" :key="proposal?.id">
+        <ConversationRunCard
+          v-if="proposal"
+          :kind="TestSource.Agent"
+          :session-id="session.id"
+          :proposal="proposal"
+          :stale="stale"
+        />
+      </template>
       <div
         v-if="item.attachments.length"
         class="flex flex-wrap justify-end gap-2"
@@ -123,6 +142,15 @@ const phase = computed(() => agentRunPhase(props.live))
     </article>
     <article v-if="live" :id="'agent-testing-source-' + live.id" tabindex="-1" class="grid gap-4">
       <p class="agent-message-request">{{ live.request }}</p>
+      <template v-for="proposal in [runs.get(live.id)]" :key="proposal?.id">
+        <ConversationRunCard
+          v-if="proposal"
+          :kind="TestSource.Agent"
+          :session-id="session.id"
+          :proposal="proposal"
+          :stale="stale"
+        />
+      </template>
       <div class="grid min-w-0 grid-cols-[24px_minmax(0,1fr)] items-start gap-4">
         <AgentBrand :provider="session.provider" :name="label" :size="22" />
         <div class="grid min-w-0 gap-2">

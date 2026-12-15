@@ -170,6 +170,8 @@ type chatSnapshot struct {
 // chatReply 把公开回复地址与 Go 执行配置绑定在同一快照。
 type chatReply struct {
 	TurnReply
+	// localReply 由工作台处理的回复，非空时不启动模型及原生工具。
+	localReply string
 	// resourceConnection 是当前连接在 MCP 设置中的范围标识。
 	resourceConnection string
 	// resourceWorkspace 是本轮已登记的 MCP 工作空间范围。
@@ -618,7 +620,7 @@ func chatContext(previous []priorMessage, kind bot.Kind) []ai.Text {
 //	go chat.RunContextCompaction(serviceContext)
 func (chat *ChatService) RunContextCompaction(ctx context.Context) { chat.compaction.Run(ctx) }
 
-// SetTestingCollector 在接收请求前设置已提交消息的测试收集接收器。
+// SetTestingCollector 在接收请求前设置已提交消息的规则采集与运行提案入口。
 func (chat *ChatService) SetTestingCollector(collect conversation.TestingCollector) {
 	chat.testingCollector = collect
 }
@@ -628,9 +630,10 @@ func (chat *ChatService) SetChatResources(resources *chatresources.Service) {
 	chat.resources = resources
 }
 
-// captureTesting 仅在新的用户输入持久化成功后登记，忽略已有消息的重试。
-func (chat *ChatService) captureTesting(ctx context.Context, snapshot chatSnapshot, input TurnInput) {
+// captureTesting 在新用户输入持久化后登记。返回工作台回复时，本轮不再调用原生模型。
+func (chat *ChatService) captureTesting(ctx context.Context, snapshot chatSnapshot, input TurnInput) string {
 	if chat.testingCollector != nil && input.RetryReplyID == "" && input.GroupSourceID == "" {
-		chat.testingCollector(ctx, snapshot.conversation, input.ID+":user", input.Text, snapshot.testingPrior)
+		return chat.testingCollector(ctx, snapshot.conversation, input.ID+":user", input.Text, snapshot.testingPrior)
 	}
+	return ""
 }

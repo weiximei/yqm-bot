@@ -43,16 +43,18 @@ const props = defineProps<{
   /** 可见时才跟随滚动。 */ visible: boolean
   /** 已加载的持久消息。 */ turns: readonly MainBotTurn[]
   /** 独立执行 Bot 候选。 */ targets: readonly BotEntry[]
+  /** 普通 Bot 目录为空且可操作时，提供新建入口。 */ canCreateBot: boolean
   /** 读取历史失败说明。 */ error: string
   /** 可用的向前分页游标，0 表示没有旧记录。 */ before: number
   /** 是否正在加载更早的记录。 */ paging: boolean
   /** 发送或停止后读取一次服务快照。 */ refresh: () => Promise<void>
 }>()
-/** 页面协调历史加载及原始 Bot 会话定位。 */
+/** 页面协调历史加载、原始 Bot 会话定位及新建普通 Bot。 */
 const emit = defineEmits<{
   /** 打开目标 Bot 的原会话。 */ locate: [step: MainBotStep]
   /** 读取更早消息。 */ older: []
   /** 打开设置，检查默认 AI 连接。 */ settings: []
+  /** 打开工作台的新建 Bot 对话框。 */ create: []
 }>()
 /** 尚未发出的消息正文。 */
 const draft = ref('')
@@ -200,9 +202,16 @@ onScopeDispose(() => lifetime.abort())
               <span>{{ error }}</span>
               <Button size="sm" variant="outline" @click="props.refresh">重试</Button>
             </div>
-            <p v-else-if="!turns.length" class="text-center text-sm text-muted-foreground">
-              发送消息，或选择一个 Bot 派发任务。
-            </p>
+            <div v-else-if="!turns.length" class="flex flex-col items-center gap-3 text-center">
+              <p class="text-sm text-muted-foreground">
+                {{
+                  canCreateBot ? '新建 Bot 后即可派发任务。' : '发送消息，或选择一个 Bot 派发任务。'
+                }}
+              </p>
+              <Button v-if="canCreateBot" size="sm" variant="outline" @click="emit('create')">
+                新建 Bot
+              </Button>
+            </div>
             <Button
               v-if="before"
               class="self-center"

@@ -583,6 +583,11 @@ function handle(line) {
         delta(JSON.stringify({ target }))
         return write({ id, result: { stopReason: 'end_turn' } })
       }
+      if (prompt.includes('判定当前用户是否明确请求运行当前会话关联的测试任务')) {
+        const { current } = JSON.parse(input)
+        delta(JSON.stringify({ decision: current === '跑一下这个测试' ? 'preview' : 'ignore' }))
+        return write({ id, result: { stopReason: 'end_turn' } })
+      }
       if (prompt.includes('判定当前用户提交对产品验收规则的影响')) {
         const decision = {
           decision: 'ignore',

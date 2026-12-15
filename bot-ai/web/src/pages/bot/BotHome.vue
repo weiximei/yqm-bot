@@ -513,6 +513,7 @@ defineExpose({ returnToHistory })
         :visible="mainSelected && conversationVisible"
         :turns="main.turns.value"
         :targets="dispatchTargets"
+        :can-create-bot="!loading && !loadError && !busy && !view.catalog.length"
         :error="main.error.value"
         :before="main.before.value"
         :paging="main.paging.value"
@@ -520,6 +521,7 @@ defineExpose({ returnToHistory })
         @older="main.loadOlder"
         @locate="locateMainBotTask"
         @settings="emit('openSettings')"
+        @create="openCreate()"
       />
       <BotWelcome
         :selected-id="selectedId"

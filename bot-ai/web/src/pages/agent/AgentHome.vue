@@ -1254,6 +1254,7 @@ watch([ending, confirmSession], () => {
                   </p>
                   <AgentConversation
                     :session="current"
+                    :active="props.active"
                     :label="connectionLabel"
                     :turns="turns"
                     :live="newer ? undefined : visibleLive"

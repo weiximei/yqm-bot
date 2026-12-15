@@ -95,6 +95,8 @@ import BotGroupMembers from '../header/BotGroupMembers.vue'
 import BotConversationSettings from '../overlays/BotConversationSettings.vue'
 import { aiProviderLabels, botProviderIcon, formatActivity } from '../../data'
 import ConversationTestingPanel from '@/components/business/testing/ConversationTestingPanel.vue'
+import ConversationRunCard from '@/components/business/testing/ConversationRunCard.vue'
+import { useConversationRuns } from '@/components/business/testing/useConversationRuns'
 import {
   TestSource,
   type TestDevelopmentTask,
@@ -561,6 +563,12 @@ const liveTurns = computed(() =>
 )
 /** 首轮受理后即可定位该会话，历史读回前使用流返回的 ID。 */
 const currentThread = computed(() => thread.value || liveTurns.value[0]?.conversationId || '')
+/** 当前可见 Bot 对话按原用户消息索引的测试提案与读取状态。 */
+const { runs: testingRuns, stale: staleTestingRuns } = useConversationRuns(
+  TestSource.Bot,
+  () => currentThread.value,
+  () => props.visible
+)
 /** Bot 文件检索使用历史会话身份，显式切换任务时携带最新任务登记。 */
 const chatFileScope = computed<WorkspaceFileScope>(() => ({
   owner: WorkspaceFileOwner.Bot,
@@ -2159,6 +2167,7 @@ onScopeDispose(() => {
                     :align="message.role === BotHistoryRole.User ? 'end' : 'start'"
                     :class="{
                       'bot-history-user': message.role === BotHistoryRole.User,
+                      'bot-history-user-with-run': testingRuns.has(message.id),
                       'bot-history-highlight': highlightedMessage === message.id
                     }"
                     :aria-label="speakerName(message)"
@@ -2260,6 +2269,18 @@ onScopeDispose(() => {
                           placement="result"
                           :can-assign="canAssignGroupSource(message.source)"
                           @assign="assignGroupSource(message.source)"
+                        />
+                      </template>
+                      <template
+                        v-for="proposal in [testingRuns.get(message.id)]"
+                        :key="proposal?.id"
+                      >
+                        <ConversationRunCard
+                          v-if="proposal"
+                          :kind="TestSource.Bot"
+                          :session-id="currentThread"
+                          :proposal="proposal"
+                          :stale="staleTestingRuns"
                         />
                       </template>
                       <NativeInstructions :items="message.nativeInputs" />
@@ -2664,6 +2685,9 @@ onScopeDispose(() => {
 .bot-history-body {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.bot-history-user-with-run {
+  width: min(32rem, 100%);
 }
 .bot-history-highlight {
   outline: 2px solid var(--ring);

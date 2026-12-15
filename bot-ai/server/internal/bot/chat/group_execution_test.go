@@ -13,6 +13,35 @@ import (
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/conversation"
 )
 
+// TestAutomaticGroupWorkbenchReplyKeepsOnlySource 验证工作台接管时原消息可读，群成员不执行也不留下空回复。
+func TestAutomaticGroupWorkbenchReplyKeepsOnlySource(t *testing.T) {
+	ctx := t.Context()
+	db, lib := openDB(t, t.TempDir())
+	research := createChatBot(t, lib, "研究助手", bot.KindAssistant)
+	writer := createChatBot(t, lib, "写作伙伴", bot.KindAssistant)
+	group := createMentionGroup(t, lib, research, writer)
+	chat := newChatFixture(lib, fakeChatModel{stream: func(context.Context, []ai.Text, func(string) error) error {
+		t.Error("工作台接管后不应启动群成员")
+		return nil
+	}})
+	chat.SetTestingCollector(func(context.Context, string, string, string, []ai.Text) string {
+		return "请确认工作台的运行预览。"
+	})
+	input := TurnInput{ID: uuid.New().String(), Text: "先对比竞品，再写一段产品文案", Audience: ChatAudienceAuto}
+	if err := chat.Send(ctx, group, input, discardChatEvent); err != nil {
+		t.Fatal(err)
+	}
+	thread := group + ":0"
+	page, err := lib.Messages(ctx, group, thread, 0)
+	if err != nil || len(page.Messages) != 1 || page.Messages[0].ID != input.ID+":user" || page.Messages[0].Dispatch != nil {
+		t.Fatalf("应只保留没有群调度快照的原消息：%+v %v", page, err)
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT message_count FROM bot_conversations WHERE id=?`, thread).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("会话条数须和可见历史一致：%d %v", count, err)
+	}
+}
+
 // TestAutomaticGroupRelayQueuesBusyMember 验证上游先保存、成员接手前排队和原始消息归属。
 func TestAutomaticGroupRelayQueuesBusyMember(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

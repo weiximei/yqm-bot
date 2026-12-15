@@ -30,6 +30,7 @@ func Register(mux *http.ServeMux, s *test.Service) {
 	registerBrowserRecovery(mux, s)
 	registerFailureTriage(mux, s)
 	registerRequirementChat(mux, s)
+	registerConversationRuns(mux, s)
 	mux.HandleFunc("GET "+prefix+"/snapshot", func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.Snapshot(r.Context())
 		respond(w, http.StatusOK, v, err)

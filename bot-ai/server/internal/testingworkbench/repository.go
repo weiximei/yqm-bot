@@ -316,6 +316,30 @@ func (r *Repository) nextContext(ctx context.Context) (job contextJob, err error
 	return job, json.Unmarshal(body, &job)
 }
 
+// conversationRunJobs 读取单个对话最近的运行提案，包含尚待结算的原消息索引。
+func (r *Repository) conversationRunJobs(ctx context.Context, kind SourceKind, session string) ([]contextJob, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT body FROM testing_documents WHERE kind=? AND del_flag='0'
+		AND json_extract(body,'$.runIntent')=1 AND json_extract(body,'$.kind')=?
+		AND json_extract(body,'$.sessionId')=? ORDER BY rowid DESC LIMIT 100`, contextDoc, kind, session)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	jobs := make([]contextJob, 0)
+	for rows.Next() {
+		var body []byte
+		var job contextJob
+		if err := rows.Scan(&body); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(body, &job); err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, job)
+	}
+	return jobs, rows.Err()
+}
+
 // finishContext 同时更新任务并清除已结算判定的临时原文。
 func (r *Repository) finishContext(ctx context.Context, job contextJob, task *DevelopmentTask) error {
 	tx, err := r.db.BeginTx(ctx, nil)

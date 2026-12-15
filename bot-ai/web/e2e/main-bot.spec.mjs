@@ -87,6 +87,7 @@ test('主 Bot 在窄屏和两套主题下维持置顶且切换外观保留输入
   const main = page.getByRole('main', { name: '主 Bot 对话' })
   const input = main.getByRole('textbox', { name: '给主 Bot 发消息' })
   const root = page.locator('html')
+  await expect(main.getByRole('button', { name: '新建 Bot', exact: true })).toBeVisible()
   await entry.click()
   await expect(root).toHaveAttribute('data-theme', 'violet')
   await expect(root).toHaveAttribute('data-mode', 'dark')

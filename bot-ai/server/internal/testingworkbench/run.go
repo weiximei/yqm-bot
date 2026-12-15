@@ -31,6 +31,9 @@ func sameStepDelay(a, b *StepDelay) bool {
 
 // StartRun 冻结项目、资产和环境后受理新的浏览器运行。
 func (s *Service) StartRun(ctx context.Context, input Start, taskID string) (Run, error) {
+	if strings.HasPrefix(input.RequestID, conversationRunPrefix) {
+		return Run{}, invalid("会话运行需从原对话确认")
+	}
 	deployment, err := s.verifyTaskDeployment(ctx, taskID, input, "")
 	if err != nil {
 		return Run{}, err

@@ -135,6 +135,29 @@ func writeGroupDispatch(ctx context.Context, db chatExecutor, turnID string, dis
 	return err
 }
 
+// clearLocalGroupDispatch 清除工作台接管轮次的分工及未发言占位，保留原用户消息和轮次身份。
+func clearLocalGroupDispatch(ctx context.Context, tx *sql.Tx, turnID string, now int64) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE bot_messages SET group_dispatch_json=NULL,update_time=?
+		WHERE id=(SELECT group_source_id FROM bot_chat_turns WHERE id=? AND retry_of IS NULL) AND del_flag='0'`, now, turnID); err != nil {
+		return err
+	}
+	removed, err := tx.ExecContext(ctx, `UPDATE bot_messages SET del_flag='1',update_time=?
+		WHERE id IN (SELECT id FROM bot_chat_replies WHERE turn_id=?) AND sent_at IS NULL AND del_flag='0'`, now, turnID)
+	if err != nil {
+		return err
+	}
+	count, err := removed.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE bot_chat_turns SET group_dispatch_json=NULL WHERE id=?`, turnID); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE bot_conversations SET message_count=message_count-?
+		WHERE id=(SELECT conversation_id FROM bot_chat_turns WHERE id=?)`, count, turnID)
+	return err
+}
+
 // updateGroupDispatch 保存仍在跟踪的调度进度。
 func (repository ChatRepository) updateGroupDispatch(ctx context.Context, turnID string, dispatch *conversation.GroupDispatch) error {
 	return repository.write(ctx, func(tx chatTransaction) error { return writeGroupDispatch(ctx, tx.sql, turnID, dispatch) })

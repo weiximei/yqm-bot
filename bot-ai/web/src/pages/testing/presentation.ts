@@ -15,6 +15,8 @@ import {
   type TestingSnapshot
 } from '@/services/testing-types'
 
+export { outcomeLabel } from '@/components/business/testing/outcomes'
+
 /** AI 测试页的内部视图及 URL 标识。 */
 export enum TestingView {
   /** 全局工作台。 */ Dashboard = 'dashboard',
@@ -68,18 +70,6 @@ export const browserLabel: Record<TestBrowserSelection, string> = {
   [TestBrowserSelection.Chromium]: 'Playwright Chromium',
   [TestBrowserSelection.Chrome]: 'Google Chrome',
   [TestBrowserSelection.Edge]: 'Microsoft Edge'
-}
-
-/** 运行状态名称，和颜色独立。 */
-export const outcomeLabel: Record<TestOutcome, string> = {
-  [TestOutcome.Queued]: '等待运行',
-  [TestOutcome.Running]: '正在运行',
-  [TestOutcome.Stopping]: '正在停止',
-  [TestOutcome.Passed]: '通过',
-  [TestOutcome.Failed]: '未通过',
-  [TestOutcome.Blocked]: '受阻',
-  [TestOutcome.Canceled]: '已取消',
-  [TestOutcome.Interrupted]: '已中断'
 }
 
 /** 执行阶段名称。 */

@@ -509,6 +509,34 @@ export interface TestTaskAcceptance {
   /** 可执行和待覆盖的所有现行规则。 */ items: TestAcceptanceItem[]
 }
 
+/** 原消息下的测试提案。受理后按同一身份返回运行报告。 */
+export interface TestConversationRun {
+  /** Go 保存的提案标识。 */ id: string
+  /** 原用户消息的稳定标识。 */ messageId: string
+  /** 受限模型仍在判定时为 true。 */ checking: boolean
+  /** 需要关联任务、调整配置或重新发送时的说明。 */ issue?: string
+  /** 当前关联的任务名称。 */ taskName?: string
+  /** 用户确认前的实际验收范围。 */ preview?: TestTaskAcceptance
+  /** 受理后刷新同一运行的状态及公开报告。 */ run?: TestConversationRunProgress
+}
+
+/** 会话内的公开运行报告，不含参数、现场值和证据。 */
+export interface TestConversationRunProgress {
+  /** 完整报告运行号。 */ id: string
+  /** 同一运行的工作台报告相对路径。 */ reportPath: string
+  /** 已确认的运行状态。 */ status: TestOutcome
+  /** 已记录的结果步数。 */ completed: number
+  /** 冻结计划的总步数。 */ total: number
+  /** 当前用例名，空表示尚无运行中的用例。 */ current: string
+  /** 只显示冻结步骤名与实际状态，按结果到达顺序。 */ steps: TestConversationRunStep[]
+}
+
+/** 报告中一个已完成的公开步骤。 */
+export interface TestConversationRunStep {
+  /** 用例和步骤显示名称。 */ name: string
+  /** 已记录的步骤状态。 */ status: TestOutcome
+}
+
 /** 失败定位的自动修订进度，与原运行结论独立。 */
 export enum TestLocatorRepairState {
   /** 已收集失败定位，后台正在核对。 */ Pending = 'pending',

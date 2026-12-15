@@ -320,13 +320,21 @@ func runCycle(ctx context.Context, listener net.Listener, dataDir, webDir, contr
 	}
 }
 
-// testingCollector 将已持久化的用户输入交给测试域，不更改现有发送与模型状态。
+// testingCollector 将已持久化的用户输入交给测试域，并为运行候选提供工作台回复。
 func testingCollector(service *testingworkbench.Service, kind testingworkbench.SourceKind) conversation.TestingCollector {
-	return func(ctx context.Context, session, id, text string, prior []ai.Text) {
+	return func(ctx context.Context, session, id, text string, prior []ai.Text) string {
 		ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer stop()
-		if err := service.CaptureContext(ctx, kind, session, id, text, prior); err != nil {
-			log.Printf("AI 测试规则收集失败: %v", err)
+		handled, err := service.CaptureChat(ctx, kind, session, id, text, prior)
+		if err != nil {
+			log.Printf("AI 测试会话消息登记失败: %v", err)
+			if handled {
+				return "暂时无法登记测试请求，请重新发送。"
+			}
 		}
+		if handled {
+			return "测试请求已交给 AI 测试工作台。请在这条消息下查看预览，再确认运行。"
+		}
+		return ""
 	}
 }

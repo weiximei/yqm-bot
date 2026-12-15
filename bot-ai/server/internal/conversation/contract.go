@@ -106,8 +106,8 @@ type ReplySpeaker struct {
 	Provider ai.Provider `json:"provider,omitempty"`
 }
 
-// TestingCollector 在明确提交用户输入后登记测试规则；不接收模型、终端输出或工具内容。
-type TestingCollector func(ctx context.Context, session, messageID, text string, prior []ai.Text)
+// TestingCollector 在用户消息持久化后登记测试规则或运行提案。返回非空时由工作台回复，避免原生工具提前执行。
+type TestingCollector func(ctx context.Context, session, messageID, text string, prior []ai.Text) string
 
 // TerminalTestingCollector 附带厂商档案中已确认的用户提交时间，供规则收集校验生效区间。
 type TerminalTestingCollector func(ctx context.Context, session, messageID, text string, submitted time.Time, prior []ai.Text)

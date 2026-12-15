@@ -341,6 +341,7 @@ func (repository ChatRepository) checkpointReply(ctx context.Context, id, body s
 }
 
 // finishTurn 按事务处理未运行完的回复，再释放父轮次的会话占用。
+// 群聊传入 nil 调度记录时表示由工作台接管，撤销未开始的成员占位。
 func (repository ChatRepository) finishTurn(ctx context.Context, id string, state TurnState, dispatch ...*conversation.GroupDispatch) error {
 	return storage.Write(ctx, repository.db, func(tx *sql.Tx) error {
 		now := time.Now().UnixMilli()
@@ -353,6 +354,9 @@ func (repository ChatRepository) finishTurn(ctx context.Context, id string, stat
 			return err
 		}
 		if len(dispatch) > 0 {
+			if dispatch[0] == nil {
+				return clearLocalGroupDispatch(ctx, tx, id, now)
+			}
 			return writeGroupDispatch(ctx, tx, id, dispatch[0])
 		}
 		return nil

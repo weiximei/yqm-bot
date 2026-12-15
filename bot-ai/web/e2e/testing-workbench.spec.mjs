@@ -3416,3 +3416,175 @@ test('浏览器观察显示实时画面，人工步骤在刷新后继续且不�
     await new Promise((resolve) => server.close(resolve))
   }
 })
+
+test('Bot 与 Agent 从原消息确认当前测试任务并读回同一报告', async ({ page, workbench }) => {
+  test.setTimeout(60000)
+  const site = await orderFixture()
+  try {
+    const project = await put(workbench, '/api/v1/testing/projects', {
+      id: '',
+      revision: 0,
+      name: '会话验收项目',
+      environments: [{ name: '会话 QA', url: site.url, version: 'qa-1', versionPath: '/_version' }]
+    })
+    const task = await put(workbench, '/api/v1/testing/tasks', {
+      id: '',
+      projectId: project.id,
+      environmentId: project.environments[0].id,
+      name: '会话订单验收',
+      revision: 0
+    })
+    const asset = await put(workbench, '/api/v1/testing/assets', {
+      publish: true,
+      asset: {
+        id: '',
+        projectId: project.id,
+        revision: 0,
+        kind: 'case',
+        versions: [],
+        draft: {
+          name: '会话订单状态用例',
+          goal: '订单页面显示指定状态',
+          steps: [
+            step('打开订单页面', 'open', '', '/'),
+            step('核对本轮订单状态', 'text_equals', 'order.status', '{{orderState}}')
+          ]
+        }
+      }
+    })
+    const agent = { id: crypto.randomUUID(), provider: 'codex', workspaceId: '' }
+    await put(workbench, '/api/v1/agent/sessions', agent, 'POST')
+    await put(workbench, '/api/v1/testing/links', {
+      kind: 'agent',
+      sessionId: agent.id,
+      taskId: task.id,
+      disabled: true
+    })
+    const taskPath = '/api/v1/testing/tasks/' + task.id
+    await put(
+      workbench,
+      taskPath + '/requirements',
+      {
+        kind: 'agent',
+        sessionId: agent.id,
+        source: '订单页面显示指定状态',
+        expected: asset.draft.goal
+      },
+      'POST'
+    )
+    await expect
+      .poll(
+        async () => (await workbench.get(taskPath + '/acceptance')).items[0]?.requirement.assetId
+      )
+      .toBe(asset.id)
+    const { requirement } = (await workbench.get(taskPath + '/acceptance')).items[0]
+    await put(workbench, taskPath + '/requirements/' + requirement.id + '/verification', {
+      assetId: asset.id,
+      version: 1,
+      revision: 0,
+      ruleRevision: requirement.coverageRevision,
+      steps: [1]
+    })
+
+    await workbench.createBot('会话验收 Bot', 'codex')
+    await page.goto(workbench.url)
+    await page.getByRole('button', { name: '会话验收 Bot', exact: true }).click()
+    const bot = page.getByRole('region', { name: '历史对话' })
+    await bot.getByRole('button', { name: '需求与测试' }).click()
+    const panel = page.getByRole('complementary', { name: '需求与测试侧栏' })
+    await panel.getByLabel('开发任务').selectOption({ label: task.name })
+    await panel.getByRole('button', { name: '确认关联' }).click()
+    await expect(panel.getByRole('heading', { name: task.name })).toBeVisible()
+
+    const ids = []
+    for (const kind of ['bot', 'agent']) {
+      if (kind === 'agent') {
+        await page
+          .getByRole('navigation', { name: '全局悬浮导航' })
+          .getByRole('button', { name: 'Agent 工作台', exact: true })
+          .click()
+      }
+      const input = page.getByRole('textbox', {
+        name: kind === 'bot' ? '消息内容' : 'Agent 消息内容',
+        exact: true
+      })
+      await input.fill('跑一下这个测试')
+      await input.press('Enter')
+      const card = page.getByRole('region', { name: '会话测试运行' })
+      await expect(card.getByRole('heading', { name: task.name, exact: true })).toBeVisible()
+      await expect(card.getByText('会话 QA · qa-1 · 需求 R1 · 桌面视口')).toBeVisible()
+      expect((await workbench.get('/api/v1/testing/snapshot')).runs).toHaveLength(ids.length)
+      await card.getByLabel('orderState').fill('待付款')
+      if (kind === 'bot') {
+        site.deploy('qa-2')
+        await card.getByRole('button', { name: '确认运行' }).click()
+        await expect(card.getByRole('alert')).toContainText('环境版本未达到本次验收目标')
+        expect((await workbench.get('/api/v1/testing/snapshot')).runs).toHaveLength(0)
+        site.deploy('qa-1')
+      }
+      const accepted = page.waitForResponse(
+        (response) =>
+          response.url().includes('/run-previews/') &&
+          response.request().method() === 'POST' &&
+          response.url().endsWith('/confirm')
+      )
+      await card.getByRole('button', { name: '确认运行' }).click()
+      const confirmed = await accepted
+      expect(confirmed.status(), await confirmed.text()).toBe(202)
+      const run = await confirmed.json()
+      ids.push(run.id)
+      const previewURL = confirmed.url().replace(/\/[^/]+\/confirm$/, '')
+      const crossSite = await page.request.get(previewURL, {
+        headers: { 'Sec-Fetch-Site': 'cross-site' }
+      })
+      expect(crossSite.status()).toBe(403)
+      if (kind === 'bot') {
+        const wrongSession = new URL(confirmed.url())
+        wrongSession.pathname = wrongSession.pathname.replace(
+          /\/conversations\/bot\/[^/]+\//,
+          '/conversations/agent/' + agent.id + '/'
+        )
+        const wrongOwner = await page.request.post(wrongSession.href, {
+          data: confirmed.request().postDataJSON()
+        })
+        expect(wrongOwner.status()).toBe(404)
+      }
+      const duplicate = await page.request.post(confirmed.url(), {
+        data: confirmed.request().postDataJSON()
+      })
+      expect(duplicate.status()).toBe(202)
+      expect((await duplicate.json()).id).toBe(run.id)
+      const different = await page.request.post(confirmed.url(), {
+        data: { ...confirmed.request().postDataJSON(), parameters: { orderState: '已取消' } }
+      })
+      expect(different.status()).toBe(409)
+      await expect(card.getByRole('status')).toHaveText('通过 · 2 / 2 步', { timeout: 20000 })
+      await card.getByText('本轮步骤报告', { exact: true }).click()
+      await expect(card.getByText('会话订单状态用例 · 核对本轮订单状态 · 通过')).toBeVisible()
+      await expect(card.getByRole('link', { name: '查看完整报告' })).toHaveAttribute(
+        'href',
+        '/?detail=' + run.id + '&project=' + project.id + '&section=report&workspace=testing'
+      )
+    }
+
+    await page.reload()
+    const navigation = page.getByRole('navigation', { name: '全局悬浮导航' })
+    await navigation.getByRole('button', { name: 'Bot', exact: true }).click()
+    await page.getByRole('button', { name: '会话验收 Bot', exact: true }).click()
+    const report = page.getByRole('region', { name: '会话测试运行' })
+    await expect(report.getByRole('link', { name: '查看完整报告' })).toHaveAttribute(
+      'href',
+      new RegExp('detail=' + ids[0] + '&')
+    )
+    const [fullReport] = await Promise.all([
+      page.waitForEvent('popup'),
+      report.getByRole('link', { name: '查看完整报告' }).click()
+    ])
+    await expect(fullReport.getByRole('heading', { name: task.name + ' · 任务验收' })).toBeVisible()
+    await fullReport.close()
+    const final = await workbench.get('/api/v1/testing/snapshot')
+    expect(final.runs.map(({ id }) => id).sort()).toEqual(ids.sort())
+  } finally {
+    await site.close()
+  }
+})

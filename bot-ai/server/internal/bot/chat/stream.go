@@ -147,7 +147,7 @@ func (chat *ChatService) Send(ctx context.Context, botID string, input TurnInput
 	}
 	defer snapshot.releaseTask()
 	defer snapshot.releaseWorkspaces()
-	chat.captureTesting(ctx, snapshot, input)
+	localReply := chat.captureTesting(ctx, snapshot, input)
 	runCtx, cancel := context.WithDeadline(ctx, snapshot.deadline)
 	defer cancel()
 	started := TurnEvent{Kind: ChatStarted, ConversationID: snapshot.conversation, UserText: snapshot.userText, FirstSequence: snapshot.firstSequence, RetryOf: snapshot.retryOf,
@@ -178,6 +178,7 @@ func (chat *ChatService) Send(ctx context.Context, botID string, input TurnInput
 		if index == 0 {
 			first = &started
 		}
+		item.localReply = localReply
 		replyState, replyErr := chat.streamReply(runCtx, botID, item, snapshot.messages, multiple, first, emit)
 		releaseMember()
 		err = replyErr
@@ -205,6 +206,9 @@ func (chat *ChatService) Send(ctx context.Context, botID string, input TurnInput
 // streamReply 登记成员自己的停止入口，并按到达顺序交付公开正文和原生事件。
 // 单条回复被停止后仍保存已有正文。first 非空时先通知客户端原轮次已受理。
 func (chat *ChatService) streamReply(ctx context.Context, botID string, item chatReply, history []ai.Text, multiple bool, first *TurnEvent, emit func(TurnEvent) error) (TurnState, error) {
+	if item.localReply != "" {
+		return chat.streamLocalReply(ctx, item, multiple, first, emit)
+	}
 	var eventID string
 	if multiple {
 		eventID = item.ID
@@ -381,6 +385,36 @@ func (chat *ChatService) streamReply(ctx context.Context, botID string, item cha
 		return state, emit(TurnEvent{Kind: ChatReplyFinished, ReplyID: eventID, State: state})
 	}
 	return state, nil
+}
+
+// streamLocalReply 保存工作台反馈并复用普通对话事件，无模型执行或工具授权。
+func (chat *ChatService) streamLocalReply(ctx context.Context, item chatReply, multiple bool, first *TurnEvent, emit func(TurnEvent) error) (TurnState, error) {
+	if first != nil {
+		if err := emit(*first); err != nil {
+			return TurnInterrupted, err
+		}
+	}
+	var id string
+	if multiple {
+		id = item.ID
+		if err := emit(TurnEvent{Kind: ChatReplyStarted, ReplyID: id}); err != nil {
+			return TurnInterrupted, err
+		}
+	}
+	if err := chat.repository.beginReply(ctx, item.ID); err != nil {
+		return TurnFailed, err
+	}
+	// 沿用本轮准备阶段已核验的原生会话，以便后续普通消息继续此前的会话。
+	if err := chat.repository.checkpointReply(ctx, item.ID, item.localReply, TurnCompleted, item.native.Resume, item.native.Scope, nil, &ai.Usage{}); err != nil {
+		return TurnFailed, err
+	}
+	if err := emit(TurnEvent{Kind: ChatDelta, ReplyID: id, Text: item.localReply}); err != nil {
+		return TurnInterrupted, err
+	}
+	if multiple {
+		return TurnCompleted, emit(TurnEvent{Kind: ChatReplyFinished, ReplyID: id, State: TurnCompleted})
+	}
+	return TurnCompleted, nil
 }
 
 // Control 将原生卡片的用户动作限定在该 Bot 会话活动回复。

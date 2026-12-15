@@ -554,8 +554,9 @@ func (service *Service) Send(ctx context.Context, id string, input Input, emit f
 	}
 	defer run.releaseTask()
 	defer run.releaseWorkspace()
+	var localReply string
 	if service.testingCollector != nil {
-		service.testingCollector(ctx, id, input.ID, sourceText, run.testingPrior)
+		localReply = service.testingCollector(ctx, id, input.ID, sourceText, run.testingPrior)
 	}
 	executionCtx, stop := context.WithTimeout(ctx, conversation.InteractiveTimeout(run.model.Mode()))
 	defer stop()
@@ -617,28 +618,34 @@ func (service *Service) Send(ctx context.Context, id string, input Input, emit f
 			delivery = emit(conversation.TurnEvent{Kind: conversation.ChatDelta, Text: piece})
 			return delivery
 		}
-		connection := run.session.ConnectionID
-		if connection == "" {
-			connection = string(run.session.Provider)
-		}
-		run.messages, err = service.resources.Prepare(modelCtx, &run.native, run.messages, connection, run.session.WorkspaceID, run.model.Mode() == ai.ModeACP)
-		run.model = adapter.WithChatMCP(run.model, run.native.MCP)
-		nativeModel, native := run.model.(ai.NativeModel)
-		if err != nil {
-			// 保留资源校验结果并沿用本轮失败结算。
-		} else if native && run.model.Mode() == ai.ModeACP {
-			run.native.Directory, run.native.VerifiedDirectory, run.native.Images = run.directory, run.directory, images
-			nativeID, err = nativeModel.StreamNative(modelCtx, run.messages, run.native, delta)
-		} else if imageModel, ok := run.model.(ai.ImageModel); len(images) > 0 && ok {
-			err = imageModel.StreamWithImages(modelCtx, run.directory, run.directory, run.messages, images, control, delta)
-		} else if native {
-			nativeID, err = nativeModel.StreamNative(modelCtx, run.messages, run.native, delta)
-		} else if interactive, ok := run.model.(ai.ConsentModel); ok {
-			err = interactive.StreamWithConsent(modelCtx, run.directory, run.directory, run.messages, control, delta)
-		} else if workspace, ok := run.model.(ai.WorkspaceModel); ok && run.directory != "" {
-			err = workspace.StreamInWorkspace(modelCtx, run.directory, run.directory, run.messages, delta)
+		if localReply != "" {
+			// 工作台直接回复时延续已有原生会话身份，下一条普通消息仍可续接。
+			nativeID = run.native.Resume
+			err = delta(localReply)
 		} else {
-			err = run.model.Stream(modelCtx, run.messages, delta)
+			connection := run.session.ConnectionID
+			if connection == "" {
+				connection = string(run.session.Provider)
+			}
+			run.messages, err = service.resources.Prepare(modelCtx, &run.native, run.messages, connection, run.session.WorkspaceID, run.model.Mode() == ai.ModeACP)
+			run.model = adapter.WithChatMCP(run.model, run.native.MCP)
+			nativeModel, native := run.model.(ai.NativeModel)
+			if err != nil {
+				// 保留资源校验结果并沿用本轮失败结算。
+			} else if native && run.model.Mode() == ai.ModeACP {
+				run.native.Directory, run.native.VerifiedDirectory, run.native.Images = run.directory, run.directory, images
+				nativeID, err = nativeModel.StreamNative(modelCtx, run.messages, run.native, delta)
+			} else if imageModel, ok := run.model.(ai.ImageModel); len(images) > 0 && ok {
+				err = imageModel.StreamWithImages(modelCtx, run.directory, run.directory, run.messages, images, control, delta)
+			} else if native {
+				nativeID, err = nativeModel.StreamNative(modelCtx, run.messages, run.native, delta)
+			} else if interactive, ok := run.model.(ai.ConsentModel); ok {
+				err = interactive.StreamWithConsent(modelCtx, run.directory, run.directory, run.messages, control, delta)
+			} else if workspace, ok := run.model.(ai.WorkspaceModel); ok && run.directory != "" {
+				err = workspace.StreamInWorkspace(modelCtx, run.directory, run.directory, run.messages, delta)
+			} else {
+				err = run.model.Stream(modelCtx, run.messages, delta)
+			}
 		}
 	}
 	events.Lock()
@@ -756,7 +763,7 @@ func (service *Service) DeleteSession(ctx context.Context, id string) error {
 	})
 }
 
-// SetTestingCollector 在接收请求前配置用户已保存消息的测试规则接收器。
+// SetTestingCollector 在接收请求前配置已保存用户消息的规则采集与运行提案入口。
 func (service *Service) SetTestingCollector(collect conversation.TestingCollector) {
 	service.testingCollector = collect
 }

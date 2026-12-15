@@ -52,6 +52,8 @@ import {
   type TestAssetYAMLSource,
   type TestBaseline,
   type TestConversationLink,
+  type TestConversationRun,
+  type TestConversationRunProgress,
   type TestConversationView,
   type TestCoverageDetail,
   type TestDevelopmentTask,
@@ -416,6 +418,28 @@ const taskAcceptance = record({
       parameters: array(string)
     })
   )
+})
+
+/** 会话报告仅接收可公开字段，运行和步骤使用相同的状态枚举。 */
+const conversationRunProgress = record({
+  id: string,
+  reportPath: (value) => typeof value === 'string' && value.startsWith('/?'),
+  status: choice(TestOutcome),
+  completed: integer,
+  total: integer,
+  current: string,
+  steps: array(record({ name: string, status: choice(TestOutcome) }))
+})
+
+/** 会话提案可处于识别中、待确认、有阻塞或已提交。 */
+const conversationRun = record({
+  id: string,
+  messageId: string,
+  checking: bool,
+  issue: (value) => value === undefined || string(value),
+  taskName: (value) => value === undefined || string(value),
+  preview: (value) => value === undefined || taskAcceptance(value),
+  run: (value) => value === undefined || conversationRunProgress(value)
 })
 
 /** 有序流程缺口及后端可验证的参数来源。 */
@@ -1036,6 +1060,43 @@ export const testing = {
    */
   run: (id: string, signal: AbortSignal) =>
     call<TestRun>(`/runs/${segment(id)}`, Method.Get, signal, run),
+  /** 按当前会话读取可恢复的运行提案和公开步骤结果。
+   * @param kind 当前对话来源，仅 Bot 或 Agent 可发起。
+   * @param sessionId 已保存的会话。
+   * @param signal 切换或隐藏对话时取消读取。
+   * @returns 按最新提案优先排列的会话运行列表。
+   */
+  conversationRuns: (kind: TestSource, sessionId: string, signal: AbortSignal) =>
+    call<TestConversationRun[]>(
+      `/conversations/${kind}/${segment(sessionId)}/run-previews`,
+      Method.Get,
+      signal,
+      array(conversationRun)
+    ),
+  /** 由确认卡提交任务验收。相同提案重试时读回同一次运行。
+   * @param kind 当前对话来源。
+   * @param sessionId 提案所属会话。
+   * @param id 确认所针对的提案。
+   * @param token 当前预览令牌。
+   * @param parameters 用户明确填写的本轮参数。
+   * @param signal 取消当前界面等待，服务受理后继续运行。
+   * @returns 已确认的运行号和初始状态，提交失败会拒绝。
+   */
+  confirmConversationRun: (
+    kind: TestSource,
+    sessionId: string,
+    id: string,
+    token: string,
+    parameters: Record<string, string>,
+    signal: AbortSignal
+  ) =>
+    call<TestConversationRunProgress>(
+      `/conversations/${kind}/${segment(sessionId)}/run-previews/${segment(id)}/confirm`,
+      Method.Post,
+      signal,
+      conversationRunProgress,
+      { token, parameters }
+    ),
   /** 查询环境检测与报告共用的最近 Chromium 任务。
    * @param signal 关闭设置时取消读取。
    * @returns 本机任务快照，服务从未受理时为空。
