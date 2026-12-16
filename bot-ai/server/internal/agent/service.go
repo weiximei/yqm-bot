@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/memory"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/skills/center"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/skills/contract"
 	"slices"
 	"strings"
 	"sync"
@@ -323,6 +326,10 @@ func validDraft(text string) bool {
 
 // agentRun 绑定单轮不可变连接、范围和先前文本。
 type agentRun struct {
+	// skill 在受理事务内登记本轮身份，排队取消也要独立结算。
+	skill *center.Attempt
+	// connectionRevision 为当轮实际连接修订。
+	connectionRevision int64
 	// session 是目标项目标签。
 	session Session
 	// model 是本次 ACP 快照。
@@ -361,6 +368,7 @@ func (service *Service) acceptAgentTurn(ctx context.Context, id string, input In
 		}
 		var connectionRevision int64
 		run.model, connectionRevision, err = service.sessionModel(ctx, tx, run.session)
+		run.connectionRevision = connectionRevision
 		if err != nil {
 			return err
 		}
@@ -416,6 +424,9 @@ func (service *Service) acceptAgentTurn(ctx context.Context, id string, input In
 			if run.model.Mode() == ai.ModeACP {
 				// 更换权限策略时重新建会话，避免续接上一次策略下的工具状态。
 				run.native.Scope = ai.NativeScope(run.native.Scope, input.PermissionMode, input.Permission)
+			}
+			if input.SkillSelection != nil {
+				run.native.Scope = ai.NativeScope(run.native.Scope, input.SkillSelection.Items)
 			}
 			run.native.Resume, err = tx.previousNative(ctx, id, run.native.Scope)
 			if err != nil {
@@ -475,6 +486,32 @@ func (service *Service) acceptAgentTurn(ctx context.Context, id string, input In
 		if err := tx.insertTurn(ctx, run.session, input, run.model.Name(), run.directory, now.UnixMilli(), deadline); err != nil {
 			return err
 		}
+		if input.SkillSelection != nil {
+			connection := run.session.ConnectionID
+			if connection == "" {
+				connection = string(run.session.Provider)
+			}
+			run.skill = service.resources.Center.AttemptFor(input.ID, contract.Target{Owner: id, Agent: true, Conversation: id, Workspace: run.session.WorkspaceID, Connection: connection}, input.SkillSelection)
+			if run.skill == nil {
+				return conversation.ErrInput
+			}
+			run.skill.TextOnly = run.model.Mode() != ai.ModeACP
+			if err := tx.registerSkill(ctx, run.skill); err != nil {
+				return fmt.Errorf("%w: 技能版本、范围或文件权限已变化，请重新选择", conversation.ErrInput)
+			}
+		}
+		if input.MCPSelection != nil {
+			if run.model.Mode() != ai.ModeACP {
+				return conversation.ErrInput
+			}
+			connection := run.session.ConnectionID
+			if connection == "" {
+				connection = string(run.session.Provider)
+			}
+			if err := tx.registerMCP(ctx, input.ID, contract.Target{Owner: id, Agent: true, Conversation: id, Workspace: run.session.WorkspaceID, Connection: connection}, input.MCPSelection); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.insertAttachments(ctx, run.session.ID, &input.ID, files, now.UnixMilli()); err != nil {
 			return err
 		}
@@ -530,6 +567,21 @@ func (service *Service) Send(ctx context.Context, id string, input Input, emit f
 		return err
 	}
 	sourceText := strings.TrimSpace(input.Text)
+	if !input.Dispatched && (input.SkillSelection != nil || contract.Qualified(sourceText)) {
+		if service.resources == nil || service.resources.Center == nil {
+			return conversation.ErrInput
+		}
+		input.SkillSelection, err = service.resources.Center.Resolve(ctx, contract.Target{Owner: id, Agent: true}, sourceText, input.SkillSelection)
+		if err != nil {
+			return fmt.Errorf("%w: Skill 或目标已变化，请重新选择", conversation.ErrInput)
+		}
+	}
+	if !input.Dispatched {
+		input.MCPSelection, err = service.resources.Select(ctx, contract.Target{Owner: id, Agent: true}, nil, sourceText, input.MCPSelection, input.SkillSelection)
+		if err != nil {
+			return fmt.Errorf("%w: MCP 权限或依赖变化，请重选工具", conversation.ErrInput)
+		}
+	}
 	parts := []string{sourceText}
 	for _, file := range files {
 		if file.metadata.MediaType == "text/plain" {
@@ -543,7 +595,7 @@ func (service *Service) Send(ctx context.Context, id string, input Input, emit f
 	if input.Text == "" || !validDraft(input.Text) {
 		return fmt.Errorf("%w: 任务正文与文本附件合计须在 20,000 字符以内", conversation.ErrInput)
 	}
-	releaseSlot, available := service.budget.TryAcquire()
+	releaseSlot, available := service.budget.AcquireTurn(ctx)
 	if !available {
 		return conversation.ErrBusy
 	}
@@ -553,9 +605,10 @@ func (service *Service) Send(ctx context.Context, id string, input Input, emit f
 		return err
 	}
 	defer run.releaseTask()
+	defer run.skill.Finish(ctx, false)
 	defer run.releaseWorkspace()
 	var localReply string
-	if service.testingCollector != nil {
+	if service.testingCollector != nil && !input.SkillSelection.SelectedBuiltin() {
 		localReply = service.testingCollector(ctx, id, input.ID, sourceText, run.testingPrior)
 	}
 	executionCtx, stop := context.WithTimeout(ctx, conversation.InteractiveTimeout(run.model.Mode()))
@@ -568,12 +621,13 @@ func (service *Service) Send(ctx context.Context, id string, input Input, emit f
 	lastCheckpoint, lastBytes := time.Now(), 0
 	var emitter func(ai.NativeEvent) error
 	_, native := run.model.(ai.NativeModel)
+	isolate := input.Dispatched && input.MCPSelection != nil
 	_, consent := run.model.(ai.ConsentModel)
 	if native || consent {
 		emitter = func(event ai.NativeEvent) error {
 			events.Lock()
 			defer events.Unlock()
-			if sealed {
+			if sealed || isolate && (event.Execution != nil || event.Kind == ai.NativePlan || event.Kind == ai.NativeNotice) {
 				return nil
 			}
 			event, recorded := trace.Position(event)
@@ -594,7 +648,7 @@ func (service *Service) Send(ctx context.Context, id string, input Input, emit f
 	modelCtx, usage := ai.CaptureUsage(replyCtx)
 	state := conversation.TurnCompleted
 	var nativeID string
-	delivery := emit(conversation.TurnEvent{Kind: conversation.ChatStarted, ConversationID: id, ConversationTitle: run.session.Title, UserText: input.Text, Speaker: &conversation.ReplySpeaker{ID: id, Name: string(run.session.Provider), Avatar: conversation.AvatarResearch}})
+	delivery := emit(conversation.TurnEvent{Kind: conversation.ChatStarted, Connection: conversation.FeedbackStart{Provider: run.session.Provider, ConnectionID: run.session.ConnectionID, Revision: run.connectionRevision}, ConversationID: id, ConversationTitle: run.session.Title, UserText: input.Text, Speaker: &conversation.ReplySpeaker{ID: id, Name: string(run.session.Provider), Avatar: conversation.AvatarResearch}})
 	if delivery == nil {
 		delta := func(piece string) error {
 			events.Lock()
@@ -627,14 +681,22 @@ func (service *Service) Send(ctx context.Context, id string, input Input, emit f
 			if connection == "" {
 				connection = string(run.session.Provider)
 			}
-			run.messages, err = service.resources.Prepare(modelCtx, &run.native, run.messages, connection, run.session.WorkspaceID, run.model.Mode() == ai.ModeACP)
+			attempt := run.skill
+			scope := chatresources.Scope{Dispatched: input.Dispatched, Turn: input.ID, Target: contract.Target{Owner: id, Agent: true, Conversation: id, Connection: connection, Workspace: run.session.WorkspaceID}, Selection: input.MCPSelection, Shortcut: !input.Dispatched && strings.HasPrefix(sourceText, chatresources.MCPPrefix)}
+			mcpCtx, releaseMCP := context.WithCancel(modelCtx)
+			defer releaseMCP()
+			run.messages, err = service.resources.Prepare(mcpCtx, &run.native, run.messages, scope, run.model.Mode() == ai.ModeACP, attempt, input.Dispatched)
+			if err == nil && service.resources != nil {
+				target := memory.Target{Agent: true, Directory: run.directory, Session: id, Workspace: run.session.WorkspaceID, Turn: input.ID, Connection: connection, Revision: run.connectionRevision, Disabled: input.Dispatched}
+				modelCtx, run.messages = service.resources.Memory.Prepare(modelCtx, target, &run.native, run.messages)
+			}
 			run.model = adapter.WithChatMCP(run.model, run.native.MCP)
 			nativeModel, native := run.model.(ai.NativeModel)
 			if err != nil {
 				// 保留资源校验结果并沿用本轮失败结算。
 			} else if native && run.model.Mode() == ai.ModeACP {
 				run.native.Directory, run.native.VerifiedDirectory, run.native.Images = run.directory, run.directory, images
-				nativeID, err = nativeModel.StreamNative(modelCtx, run.messages, run.native, delta)
+				nativeID, err = service.resources.Stream(modelCtx, nativeModel, run.messages, run.native, scope, isolate, delta, releaseMCP)
 			} else if imageModel, ok := run.model.(ai.ImageModel); len(images) > 0 && ok {
 				err = imageModel.StreamWithImages(modelCtx, run.directory, run.directory, run.messages, images, control, delta)
 			} else if native {
@@ -646,11 +708,13 @@ func (service *Service) Send(ctx context.Context, id string, input Input, emit f
 			} else {
 				err = run.model.Stream(modelCtx, run.messages, delta)
 			}
+
 		}
 	}
 	events.Lock()
 	sealed = true
 	events.Unlock()
+	run.skill.Finish(replyCtx, err == nil || body.Len() > 0)
 	if err != nil || strings.TrimSpace(body.String()) == "" {
 		state = conversation.TurnFailed
 	}

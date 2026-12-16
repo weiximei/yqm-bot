@@ -15,6 +15,8 @@ type Option struct {
 
 // Catalog 是某个 ACP 模型当前可选的公开设置。
 type Catalog struct {
+	// DefaultModel 为临时会话首次握手确认的默认值，仅供本地表达策略使用。
+	DefaultModel string `json:"-"`
 	// Source 说明命名连接模型目录来源；既有品牌入口可省略。
 	Source CatalogSource `json:"source,omitempty"`
 	// Models 按适配器的公布顺序排列，无目录时为空数组。

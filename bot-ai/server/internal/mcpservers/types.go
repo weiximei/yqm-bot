@@ -4,6 +4,7 @@ package mcpservers
 import (
 	"errors"
 	"fmt"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/mcpservers/policy"
 	"net"
 	"net/textproto"
 	"net/url"
@@ -16,6 +17,8 @@ import (
 type Transport string
 
 const (
+	// Builtin 使用本机已登记的只读处理器。
+	Builtin Transport = "builtin"
 	// HTTP 通过 Streamable HTTP 进行 MCP 协议连接。
 	HTTP Transport = "streamable-http"
 	// Stdio 通过本机启动程序的标准输入输出连接。
@@ -71,6 +74,22 @@ type Draft struct {
 
 // Check 是可公开的最近检查摘要。
 type Check struct {
+	// PackageID 是内置服务的逻辑身份。
+	PackageID string `json:"packageId,omitempty"`
+	// PackageVersion 是当前二进制携带的版本。
+	PackageVersion string `json:"packageVersion,omitempty"`
+	// PackageDigest 用于识别包更新。
+	PackageDigest string `json:"packageDigest,omitempty"`
+	// Approval 列出必须逐次批准的内置操作。
+	Approval []string `json:"approval,omitempty"`
+	// Descriptions 为官方工具说明，外部声明不直接渲染。
+	Descriptions map[string]string `json:"descriptions,omitempty"`
+	// Digests 保存成功检查的声明摘要，缺失时需要重新检查。
+	Digests map[string]string `json:"digests,omitempty"`
+	// Truncated 表示只列出前 200 项。
+	Truncated bool `json:"truncated,omitempty"`
+	// Program 固定 stdio 检查时的真实路径，HTTP 为空。
+	Program string `json:"program,omitempty"`
 	// State 是连接诊断枚举。
 	State State `json:"state"`
 	// Time 是检查结束时的 Unix 毫秒。
@@ -83,6 +102,8 @@ type Check struct {
 
 // Server 是单个服务器的读模型。
 type Server struct {
+	// Rules 独立于普通配置更新，只接受专用策略接口。
+	Rules policy.Rules `json:"rules,omitempty"`
 	Config
 	// ID 是服务端分配的稳定 UUID。
 	ID string `json:"id"`

@@ -86,6 +86,20 @@ test('平台 Skill 和 MCP 带来源标签并在 Bot 与 Agent 实际交给 CLI'
       }
     })
     expect(created.status(), await created.text()).toBe(201)
+    const disabled = await page.request.post(workbench.url + api, {
+      data: {
+        enabled: false,
+        drafts: [
+          {
+            name: '停用的服务器',
+            transport: 'streamable-http',
+            url: fixture.url + '/disabled',
+            scope: { disabledConnections: [], workspaceIds: [], futureWorkspaces: true }
+          }
+        ]
+      }
+    })
+    expect(disabled.status(), await disabled.text()).toBe(201)
     const { mkdir, writeFile } = await import('node:fs/promises')
     const skill = join(workbench.directory, 'skill', 'platform-document')
     await mkdir(skill, { recursive: true })
@@ -93,7 +107,30 @@ test('平台 Skill 和 MCP 带来源标签并在 Bot 与 Agent 实际交给 CLI'
       join(skill, 'SKILL.md'),
       '---\nname: platform-document\ndescription: 平台文档说明\n---\n平台 Skill 夹具内容'
     )
-    await workbench.createBot('平台资源 Bot', 'codex')
+    const bot = await workbench.createBot('平台资源 Bot', 'codex')
+    const [server] = await created.json()
+    const probe = await page.request.post(workbench.url + api + '/' + server.id + '/check', {
+      data: { revision: server.revision }
+    })
+    expect(probe.ok()).toBe(true)
+    const checked = await probe.json()
+    const saved = await page.request.put(
+      workbench.url + '/api/v2/mcp/servers/' + server.id + '/policy',
+      {
+        data: {
+          expectedRevision: checked.revision,
+          rules: {
+            inspect_document: {
+              digest: checked.check.digests.inspect_document,
+              bots: [bot],
+              agent: true,
+              readOnly: true
+            }
+          }
+        }
+      }
+    )
+    expect(saved.ok(), await saved.text()).toBe(true)
     const session = await page.request.post(workbench.url + '/api/v1/agent/sessions', {
       data: { id: crypto.randomUUID(), provider: 'claude', workspaceId: '' }
     })
@@ -105,21 +142,62 @@ test('平台 Skill 和 MCP 带来源标签并在 Bot 与 Agent 实际交给 CLI'
     const botSend = chat.getByRole('button', { name: '发送消息' })
     await expect(botInput).toBeEditable()
     await botInput.press('$')
-    await chat.getByRole('option', { name: /platform-document.*来源平台/ }).click()
+    const skillOption = chat.getByRole('option', { name: /platform-document.*来源平台/ })
+    await expect(skillOption).toBeVisible()
+    await expect(chat.getByRole('option', { name: /平台文档工具/ })).toHaveCount(0)
+    await skillOption.click()
     await expect(botInput).toHaveValue('$platform:platform-document ')
     await botInput.press('End')
     await botInput.pressSequentially('检查文档')
     await botSend.click()
     await expect(chat.getByText('已读取平台 Skill。', { exact: true })).toBeVisible()
     await expect(botInput).toBeEditable()
-    await botInput.press('$')
-    await chat.getByRole('option', { name: /平台文档工具.*MCP.*来源平台/ }).click()
+    await expect(chat.getByRole('button', { name: /MCP ·/ })).toHaveCount(0)
+    const picker = chat.getByRole('option', { name: 'MCP', exact: true })
+    const available = chat.getByRole('option', { name: /平台文档工具.*MCP.*来源平台/ })
+    const unavailable = chat.getByRole('option', { name: /停用的服务器.*服务已停用/ })
+    await botInput.fill('/')
+    await expect(picker).toBeVisible()
+    await expect(available).toBeEnabled()
+    await expect(unavailable).toBeDisabled()
+    const connected = available.getByRole('img', { name: /最近连接检查通过/ })
+    const offline = unavailable.getByRole('img', { name: /不可用/ })
+    await expect(connected).toHaveCSS('background-color', 'rgb(66, 237, 131)')
+    await expect(offline).toHaveCSS('background-color', 'rgb(119, 121, 131)')
+    await capture(page, 'slash-servers')
+    await botInput.fill('/停用')
+    await botInput.press('Enter')
+    await expect(botInput).toHaveValue('/停用')
+    await botInput.fill('/mcp')
+    await botInput.press('Enter')
+    const panel = page.getByRole('dialog', { name: '本轮 MCP 工具' })
+    await expect(panel.getByRole('img', { name: /最近连接检查通过/ })).toBeVisible()
+    await expect(panel.getByRole('img', { name: /不可用/ })).toBeVisible()
+    await capture(page, 'slash-tools')
+    await panel.getByRole('checkbox', { name: 'inspect_document' }).uncheck()
+    await page.keyboard.press('Escape')
+    await expect(botInput).toBeFocused()
+    await expect(botInput).toHaveValue('')
+    await botInput.fill('/mcp')
+    await expect(picker).toContainText('本轮关闭')
+    await expect(available).toBeDisabled()
+    await picker.click()
+    await panel.getByRole('checkbox', { name: 'inspect_document' }).check()
+    await page.keyboard.press('Escape')
+    await botInput.fill('/平台')
+    await expect(available).toBeEnabled()
+    await botInput.press('Enter')
     const reference = await botInput.inputValue()
     expect(reference).toMatch(/^\$mcp:platform_[a-f0-9]{32} $/)
     await botInput.fill(reference + '调用平台工具夹具')
     await botSend.click()
     await expect(chat.getByText('平台 MCP 已被调用。', { exact: true })).toBeVisible()
 
+    await page.evaluate(() => {
+      localStorage.setItem('yqm-bot.web.theme', 'blue')
+      localStorage.setItem('yqm-bot.web.color-mode', 'light')
+    })
+    await page.reload()
     await page
       .getByRole('navigation', { name: '全局悬浮导航' })
       .getByRole('button', { name: 'Agent 工作台', exact: true })
@@ -127,12 +205,117 @@ test('平台 Skill 和 MCP 带来源标签并在 Bot 与 Agent 实际交给 CLI'
     const agent = page.getByRole('main', { name: 'Agent 工作台' })
     const input = agent.getByRole('textbox', { name: 'Agent 消息内容' })
     await expect(input).toBeEditable()
-    await input.press('$')
-    await agent.getByRole('option', { name: /平台文档工具.*MCP.*来源平台/ }).click()
+    await page.setViewportSize({ width: 375, height: 812 })
+    await input.fill('/mcp')
+    const serverOption = agent.getByRole('option', { name: /平台文档工具.*MCP.*来源平台/ })
+    await expect(serverOption.getByRole('img')).toHaveCSS('background-color', 'rgb(16, 200, 91)')
+    await expect(agent.getByRole('img', { name: /不可用 · 服务已停用/ })).toHaveCSS(
+      'background-color',
+      'rgb(107, 114, 128)'
+    )
+    await capture(page, 'slash-narrow')
+    await serverOption.click()
+    await page.setViewportSize({ width: 1440, height: 960 })
+    await expect(input).toHaveValue(reference)
     await input.fill(reference + '调用平台工具夹具')
     await agent.getByRole('button', { name: '发送', exact: true }).click()
     await expect(agent.getByText('平台 MCP 已被调用。', { exact: true })).toBeVisible()
     expect(fixture.messages.filter((method) => method === 'tools/call')).toHaveLength(2)
+    await agent.getByText('MCP 使用记录', { exact: true }).last().click()
+    await expect(agent.getByText(/调用成功/)).toBeVisible()
+    const [version] = await workbench.get('/api/v2/skills')
+    const release = await page.request.post(
+      workbench.url + '/api/v2/skills/' + version.skillId + '/releases',
+      {
+        data: {
+          action: 'publish',
+          expected: version.versionId,
+          digest: version.bundleDigest,
+          requires: { mcp: server.id, tool: 'inspect_document' }
+        }
+      }
+    )
+    expect(release.ok(), await release.text()).toBeTruthy()
+    const [published] = await workbench.get('/api/v2/skills')
+    const dependency = await page.request.post(workbench.url + '/api/v2/mcp/resolve', {
+      data: {
+        target: { ownerId: bot },
+        skillSelection: {
+          mode: 'explicit',
+          items: [
+            { origin: 'platform', skillId: published.skillId, versionId: published.versionId }
+          ]
+        }
+      }
+    })
+    expect((await dependency.json()).requirements).toEqual([
+      { serverId: server.id, tool: 'inspect_document' }
+    ])
+    const conflict = await page.request.post(workbench.url + '/api/v2/bots/' + bot + '/chat', {
+      data: {
+        id: crypto.randomUUID(),
+        text: '$platform:platform-document 查数',
+        mcpSelection: { mode: 'none' }
+      }
+    })
+    expect(conflict.ok()).toBeFalsy()
+    const summary = await workbench.get('/api/v2/mcp/servers/' + server.id + '/impact')
+    expect(summary.dependencies).toHaveLength(1)
+    const target = { ownerId: bot }
+    const preview = await page.request.post(workbench.url + '/api/v2/mcp/resolve', {
+      data: { target }
+    })
+    const { previewId } = await preview.json()
+    const requestId = crypto.randomUUID()
+    const task = {
+      requestId,
+      target: { ...target, kind: 'bot' },
+      text: '调用平台工具夹具 ' + reference.slice(5),
+      mcpSelection: {
+        mode: 'explicit',
+        previewId,
+        items: [
+          {
+            serverId: server.id,
+            revision: (await saved.json()).revision,
+            tools: ['inspect_document']
+          }
+        ]
+      }
+    }
+    const path = workbench.url + '/api/v2/conversations/main-bot/messages'
+    const accepted = await page.request.post(path, { data: task })
+    expect(accepted.ok(), await accepted.text()).toBeTruthy()
+    const share = page.getByRole('textbox', { name: '待分享正文' })
+    await expect(share).toHaveValue('平台 MCP 已被调用。')
+    await share.fill('主任务已批准汇总')
+    await page.getByRole('button', { name: '确认分享' }).click()
+    await expect
+      .poll(async () =>
+        JSON.stringify(await workbench.get('/api/v2/conversations/main-bot/snapshot'))
+      )
+      .toContain('主任务已批准汇总')
+    expect(
+      JSON.stringify(await workbench.get('/api/v2/conversations/main-bot/snapshot'))
+    ).not.toContain('平台 MCP 已被调用。')
+    await page.request.post(path, { data: task })
+    expect(fixture.messages.filter((method) => method === 'tools/call')).toHaveLength(3)
+    await page.goto(workbench.url)
+    await page.getByRole('button', { name: '设置', exact: true }).click()
+    const settings = page.getByRole('main', { name: '设置', exact: true })
+    await settings.getByRole('button', { name: 'MCP 服务器', exact: true }).click()
+    const toggle = settings.getByRole('switch', { name: '启用 平台文档工具' })
+    await toggle.click()
+    const changing = page.getByRole('dialog', { name: '确认变更 平台文档工具' })
+    await expect(changing.getByRole('listitem')).toHaveCount(1)
+    await page.keyboard.press('Escape')
+    await expect(toggle).toBeChecked()
+    await toggle.click()
+    await changing.getByRole('button', { name: '确认变更' }).click()
+    await expect(toggle).not.toBeChecked()
+    const revoked = await workbench.get('/api/v2/mcp/calls?server=' + server.id)
+    expect(revoked.filter((row) => row.phase === 'succeeded')).toHaveLength(3)
+    expect(revoked.every((row) => row.revoked)).toBeTruthy()
   } finally {
     fixture.close()
   }
@@ -159,7 +342,7 @@ test('MCP 设置支持精选目录、批量导入、真实检查、重启读回�
     await page.getByRole('button', { name: '设置', exact: true }).click()
     const settings = page.getByRole('main', { name: '设置', exact: true })
     await settings.getByRole('navigation').getByRole('button', { name: 'MCP 服务器' }).click()
-    await expect(settings.getByRole('heading', { name: '还没有 MCP 服务器' })).toBeVisible()
+    await expect(settings.getByRole('button', { name: '管理 AI 自动化测试' })).toBeVisible()
     await expect(page).toHaveURL(/section=mcp/)
     await capture(page, '01-empty')
     await settings.getByRole('button', { name: '添加服务器' }).first().click()
@@ -272,7 +455,7 @@ test('MCP 设置支持精选目录、批量导入、真实检查、重启读回�
     await expect(remove).toBeVisible()
     await capture(page, '08-delete-narrow')
     await remove.getByRole('button', { name: '删除服务器' }).click()
-    await expect(settings.getByText('还没有 MCP 服务器')).toBeVisible()
+    await expect(settings.getByRole('button', { name: '管理 AI 自动化测试' })).toBeVisible()
     expect(await workbench.get(api)).toEqual([])
   } finally {
     fixture.close()
@@ -444,5 +627,170 @@ test('stdio 保存和解析不会运行程序，确认后可读取工具清单',
   await expect(confirm).toContainText(stdio)
   await confirm.getByRole('button', { name: '开始检查' }).click()
   await expect(settings.getByText('fixture_lookup', { exact: true })).toBeVisible()
-  expect((await workbench.get(api))[0].check.state).toBe('available')
+  const [checked] = await workbench.get(api)
+  expect(checked.check.state).toBe('available')
+  const { writeFile } = await import('node:fs/promises')
+  await writeFile(workbench.eventsPath + '.stdio-only', '1')
+  const bot = await workbench.createBot('本机工具 Bot', 'codex')
+  const result = await page.request.put(workbench.url + api + '/' + saved.id, {
+    data: { draft, enabled: true, revision: checked.revision }
+  })
+  expect(result.ok(), await result.text()).toBeTruthy()
+  const enabled = await result.json()
+  const grant = await page.request.put(
+    workbench.url + '/api/v2/mcp/servers/' + saved.id + '/policy',
+    {
+      data: {
+        expectedRevision: enabled.revision,
+        rules: {
+          fixture_lookup: {
+            digest: checked.check.digests.fixture_lookup,
+            bots: [bot],
+            readOnly: true
+          }
+        }
+      }
+    }
+  )
+  expect(grant.ok(), await grant.text()).toBeTruthy()
+  const sending = await page.request.post(workbench.url + '/api/v2/bots/' + bot + '/chat', {
+    data: {
+      id: crypto.randomUUID(),
+      text: '$mcp:platform_' + saved.id.replaceAll('-', '') + ' 调用本机工具夹具'
+    }
+  })
+  expect(await sending.text()).toContain('本机工具已调用。')
+})
+
+test('MCP 按成员分配、一次审批与汇总确认，不传递未确认的工具正文', async ({ page, workbench }) => {
+  const fixture = await startMcpFixture()
+  try {
+    const dataBot = await workbench.createBot('数据助手', 'codex')
+    const writer = await workbench.createBot('撰稿助手', 'claude')
+    const group = await page.request.post(workbench.url + '/api/v1/bots', {
+      data: {
+        kind: 'group',
+        name: '销售周报组',
+        provider: 'codex',
+        avatar: 'research',
+        members: [dataBot, writer],
+        instructions: '',
+        directory: ''
+      }
+    })
+    expect(group.status()).toBe(204)
+    const ownerId = (await workbench.get('/api/v1/bots')).catalog.find(
+      (x) => x.name === '销售周报组'
+    ).id
+    const created = await page.request.post(workbench.url + api, {
+      data: {
+        enabled: true,
+        drafts: [
+          {
+            name: '销售数据',
+            url: fixture.url,
+            transport: 'streamable-http',
+            scope: { futureWorkspaces: true, disabledConnections: [], workspaceIds: [] },
+            secrets: { Authorization: token }
+          }
+        ]
+      }
+    })
+    const [server] = await created.json()
+    await page.goto(workbench.url + '/?workspace=settings&section=mcp')
+    await page.getByRole('button', { name: '管理 销售数据' }).click()
+    await page.getByRole('button', { name: '检查连接', exact: true }).click()
+    await page.getByRole('checkbox', { name: '数据助手', exact: true }).check()
+    await page.getByRole('button', { name: '保存工具授权' }).click()
+    await expect(page.getByText('工具授权已保存')).toBeVisible()
+    const resolved = await page.request.post(workbench.url + '/api/v2/mcp/resolve', {
+      data: { target: { ownerId }, members: [dataBot, writer] }
+    })
+    expect(resolved.ok(), await resolved.text()).toBeTruthy()
+    const { entries: allEntries, previewId } = await resolved.json()
+    const entries = allEntries.filter((entry) => entry.serverId === server.id)
+    expect(entries[1].reason).toBe('out_of_scope')
+    const selection = {
+      mode: 'explicit',
+      previewId,
+      items: [
+        {
+          serverId: server.id,
+          revision: entries[0].revision,
+          tools: ['inspect_document'],
+          memberId: dataBot
+        }
+      ]
+    }
+    const data = {
+      id: crypto.randomUUID(),
+      memberIds: [dataBot, writer],
+      text: '调用平台工具夹具 platform_' + server.id.replaceAll('-', ''),
+      mcpSelection: selection
+    }
+    const url = workbench.url + '/api/v2/bots/' + ownerId + '/chat'
+    const sending = page.request.post(url, { data })
+    await page.getByRole('button', { name: '仅允许此次' }).click()
+    const share = page.getByRole('textbox', { name: '待分享正文' })
+    await expect(share).toHaveValue('平台 MCP 已被调用。')
+    await expect(page.getByRole('dialog')).toContainText('撰稿助手')
+    await share.fill('已核准的周汇总')
+    await page.getByRole('button', { name: '确认分享' }).click()
+    const response = await sending
+    const raw = await response.text()
+    expect(response.ok(), raw).toBeTruthy()
+    expect(raw).toContain('已核准的周汇总')
+    expect(raw).not.toContain('平台 MCP 已被调用。')
+    expect(raw).toContain('仅收到用户核准的汇总，没有收到平台 MCP。')
+    expect(raw).not.toContain('发现未确认的原文。')
+    expect(fixture.messages.filter((m) => m === 'tools/call')).toHaveLength(1)
+    const records = await workbench.get('/api/v2/mcp/calls?turn=' + data.id)
+    expect(records.map((x) => x.phase)).toEqual(['succeeded', 'offered', 'selected'])
+    expect(JSON.stringify(records)).not.toContain(token)
+    expect(records.every((x) => x.memberId === dataBot)).toBeTruthy()
+    await page.request.post(url, { data })
+    expect(fixture.messages.filter((m) => m === 'tools/call')).toHaveLength(1)
+    const again = page.request.post(url, { data: { ...data, id: crypto.randomUUID() } })
+    await page.getByRole('button', { name: '仅允许此次' }).click()
+    await expect(share).toHaveValue('平台 MCP 已被调用。')
+    await page.getByRole('button', { name: '取消分享' }).click()
+    const withheld = await (await again).text()
+    expect(withheld).not.toContain('平台 MCP 已被调用。')
+    expect(withheld).not.toContain('发现未确认的原文。')
+    expect(fixture.messages.filter((m) => m === 'tools/call')).toHaveLength(2)
+  } finally {
+    fixture.close()
+  }
+})
+
+test('主任务输入 MCP 快捷词时先指定接收者，保留原文且不自动派发', async ({ page, workbench }) => {
+  await workbench.createBot('接收助手', 'codex')
+  await page.goto(workbench.url)
+  await page
+    .getByRole('complementary', { name: '我的 Bot' })
+    .getByRole('button', { name: 'Bot', exact: true })
+    .click()
+  const main = page.getByRole('main', { name: 'Bot 对话' })
+  const input = main.getByRole('textbox', { name: '给 Bot 发消息' })
+  const text = '$mcp:platform_' + crypto.randomUUID().replaceAll('-', '') + ' 查周汇总'
+  await input.fill(text)
+  await input.press('Enter')
+  await expect(main.getByRole('alert').filter({ hasText: '请在新任务中使用 @' })).toBeVisible()
+  await expect(input).toHaveValue(text)
+  await main.getByRole('button', { name: '@ 选择对话' }).click()
+  await main.getByRole('option', { name: /接收助手/ }).click()
+  await expect(input).toHaveValue(text)
+  await expect(main.getByRole('button', { name: '取消提及' })).toContainText('接收助手')
+  await input.fill('/mcp')
+  await input.press('Enter')
+  const empty = page.getByText('请先在设置中添加 MCP 服务器。')
+  await expect(empty).toBeVisible()
+  const refresh = page.getByRole('button', { name: '重新检查范围' })
+  await page.route('**/api/v2/mcp/resolve', (route) => route.fulfill({ status: 503 }), { times: 1 })
+  await refresh.click()
+  await expect(page.getByText(/暂时无法读取 MCP/)).toBeVisible()
+  await refresh.click()
+  await expect(empty).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(input).toBeFocused()
 })

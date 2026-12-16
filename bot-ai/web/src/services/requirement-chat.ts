@@ -368,6 +368,26 @@ export const requirementChat = {
       ...model
     }),
   /**
+   * 创建并原子关联同项目任务。
+   * @param project 当前项目。
+   * @param id 会话身份。
+   * @param name 新任务名称。
+   * @param environmentId 已登记的环境。
+   * @param signal 取消信号。
+   * @returns 已关联会话，环境未知或生成中拒绝。
+   */
+  createTask: (
+    project: string,
+    id: string,
+    name: string,
+    environmentId: string,
+    signal: AbortSignal
+  ) =>
+    checked<RequirementSession>(`${endpoint(project, id)}/task`, Method.Put, signal, session, {
+      name,
+      environmentId
+    }),
+  /**
    * 关联同项目开发任务。
    * @param project 归属项目。
    * @param id 目标会话。

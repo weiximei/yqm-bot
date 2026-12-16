@@ -8,6 +8,7 @@
  * await models.preload([{ provider: AiProvider.Codex }])
  * const catalog = models.cached({ provider: AiProvider.Codex }, 'gpt-5')
  */
+import { feedbackSettings, FeedbackStatus } from '@/services/feedback-model'
 import { defineStore } from 'pinia'
 import { onScopeDispose, shallowReactive, shallowRef } from 'vue'
 import type { AiProvider } from '@/pages/bot/types'
@@ -67,6 +68,8 @@ export function modelCatalogKey(connection: ModelCatalogConnection, model: strin
 export const useModelCatalogsStore = defineStore('model-catalogs', () => {
   /** 已确认或失败的目录，按连接和模型索引。 */
   const probes = shallowReactive(new Map<string, ModelCatalogProbe>())
+  /** 任一启用连接已允许额外调用，供首次使用说明展示。 */
+  const feedbackAvailable = shallowRef(false)
   /** 各连接的模型清单，批量加载获得的目录对所有模型共用。 */
   const models = shallowReactive(new Map<string, AIOption[]>())
   /** 待处理任务，键由连接和模型组成，已入队任务可去重。 */
@@ -145,6 +148,15 @@ export const useModelCatalogsStore = defineStore('model-catalogs', () => {
           signal
         )
         if (!signal.aborted) publish(query, result)
+        if (!signal.aborted && allModels && !feedbackAvailable.value) {
+          const target = connection.connectionId
+            ? { connectionId: connection.connectionId }
+            : { provider: connection.provider }
+          // 旧服务没有表达设置，不能因此清空已加载的主模型目录。
+          const view = await feedbackSettings(target, signal).catch(() => undefined)
+          if (!signal.aborted && view?.status === FeedbackStatus.Ready)
+            feedbackAvailable.value = true
+        }
       } catch (error) {
         if (!signal.aborted)
           probes.set(key, {
@@ -237,5 +249,5 @@ export const useModelCatalogsStore = defineStore('model-catalogs', () => {
   }
 
   onScopeDispose(stop)
-  return { probes, models, cached, preloading, preload, ensure, stop }
+  return { feedbackAvailable, probes, models, cached, preloading, preload, ensure, stop }
 })

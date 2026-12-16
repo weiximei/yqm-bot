@@ -7,6 +7,8 @@ import TestingActionIcon from '../actions/TestingActionIcon.vue'
 import { Input } from '@/components/ui/input'
 import { AssetKind, type TestAsset, type TestRun } from '@/services/testing-types'
 import { assetLabel, currentDefinition } from '../../presentation'
+import DefinitionExchange from './DefinitionExchange.vue'
+import type { TestProject } from '@/services/testing-types'
 import RunState from '../runs/RunState.vue'
 
 /** 页面传入当前项目所属资产和报告。 */
@@ -15,12 +17,13 @@ const props = defineProps<{
   /** 当前项目资产。 */ assets: TestAsset[]
   /** 当前项目报告。 */ runs: TestRun[]
   /** 没有项目时允许引导创建，不提交空归属。 */ hasProject: boolean
-  /** 外部 Web 项目可以进入浏览器录制。 */ external?: boolean
+  /** 项目定义交换时需要显式绑定本机环境。 */ project?: TestProject
   /** 当前项目刚从试跑报告保存的用例。 */ savedFromTrial?: TestAsset
 }>()
 /** 资产操作和切换用例库页签。 */
 const emit = defineEmits<{
-  /** 打开外部站点的录制入口。 */ record: []
+  /** 已导入项目定义。 */ refresh: []
+  /** 打开已登记站点的录制入口。 */ record: []
   /** 进入独立的测试编排入口。 */ flows: []
   /** 打开空编辑器。 */ create: []
   /** 打开 AI 起草浮层。 */ draft: []
@@ -84,11 +87,17 @@ const visible = computed(() => {
           @click="emit('draft')"
           ><TestingActionIcon name="draft" />AI 起草用例</Button
         >
-        <Button v-if="external && kind === AssetKind.Case" size="sm" @click="emit('record')"
+        <Button v-if="hasProject && kind === AssetKind.Case" size="sm" @click="emit('record')"
           ><TestingActionIcon name="record" />录制用例</Button
         >
       </div>
     </header>
+    <DefinitionExchange
+      v-if="project"
+      :key="project.id"
+      :project="project"
+      @refresh="emit('refresh')"
+    />
     <div v-if="kind === AssetKind.Case" class="testing-actions" aria-label="用例库类型">
       <Button size="sm" aria-pressed="true"><TestingActionIcon name="document" />测试用例</Button>
       <Button size="sm" variant="outline" @click="emit('flows')">

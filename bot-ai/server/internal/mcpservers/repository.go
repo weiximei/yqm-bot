@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/mcpservers/policy"
 	"strings"
 	"time"
 )
@@ -48,6 +49,13 @@ func scanRow(scan func(...any) error) (row, error) {
 	if err := json.Unmarshal([]byte(r.config), &r.Config); err != nil {
 		return r, err
 	}
+	var extra struct {
+		Rules policy.Rules `json:"rules"`
+	}
+	if err = json.Unmarshal([]byte(r.config), &extra); err != nil {
+		return r, err
+	}
+	r.Rules = extra.Rules
 	if r.check != "" {
 		err = json.Unmarshal([]byte(r.check), &r.Check)
 	}
@@ -93,7 +101,7 @@ func (r repository) insert(ctx context.Context, items []row) error {
 		result, err := tx.ExecContext(ctx, `
 			INSERT INTO mcp_servers(id, name_key, revision, status, config, secret, create_time, update_time)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(name_key) DO NOTHING`,
-			item.ID, nameKey(item.Name), item.Revision, flag(item.Enabled), item.config, item.secret, now, now)
+			item.ID, item.indexKey(), item.Revision, flag(item.Enabled), item.config, item.secret, now, now)
 		if err := affected(result, err); err != nil {
 			return err
 		}
@@ -107,7 +115,7 @@ func (r repository) replace(ctx context.Context, item row, reset bool) error {
 		UPDATE OR IGNORE mcp_servers
 		SET name_key = ?, revision = ?, status = ?, config = ?, secret = ?, update_time = ?,
 		    check_json = CASE WHEN ? THEN NULL ELSE check_json END
-		WHERE id = ? AND revision = ?`, nameKey(item.Name), item.Revision, flag(item.Enabled), item.config,
+		WHERE id = ? AND revision = ?`, item.indexKey(), item.Revision, flag(item.Enabled), item.config,
 		item.secret, time.Now().UnixMilli(), reset, item.ID, item.Revision-1)
 	return affected(result, err)
 }
@@ -150,4 +158,25 @@ func flag(value bool) string {
 		return enabledFlag
 	}
 	return disabledFlag
+}
+
+// indexKey 使用不可作为外部名称提交的命名空间，允许同名配置共存。
+func (item row) indexKey() string {
+	if item.Transport == Builtin {
+		return "\x00" + item.ID
+	}
+	return nameKey(item.Name)
+}
+
+// install 原子替换系统声明、版本和保留的授权，崩溃时不留下半条记录。
+func (r repository) install(ctx context.Context, item row, c Check, fresh bool) error {
+	raw, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UnixMilli()
+	if fresh {
+		return affected(r.db.ExecContext(ctx, `INSERT INTO mcp_servers(id,name_key,revision,status,config,check_json,create_time,update_time) VALUES(?,?,?,?,?,?,?,?)`, item.ID, item.indexKey(), item.Revision, flag(item.Enabled), item.config, string(raw), now, now))
+	}
+	return affected(r.db.ExecContext(ctx, `UPDATE mcp_servers SET revision=revision+1,config=?,check_json=?,update_time=? WHERE id=? AND revision=?`, item.config, string(raw), now, item.ID, item.Revision))
 }

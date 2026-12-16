@@ -48,7 +48,7 @@ func TestMainBotMigrationAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	profile, err := repo.profile(ctx)
-	if err != nil || profile.Name != "YQM Bot" || profile.Revision != 1 {
+	if err != nil || profile.Name != "Bot" || profile.Revision != 1 {
 		t.Fatalf("没有初始化默认会话: %+v %v", profile, err)
 	}
 	if err := repo.rename(ctx, "工作室", profile.Revision); err != nil {
@@ -84,6 +84,43 @@ func TestMainBotMigrationAndRecovery(t *testing.T) {
 	}
 }
 
+// TestMainBotDefaultNameUpgrade 核对旧默认名升级，以及用户改用或改回任意名称时的保留规则。
+func TestMainBotDefaultNameUpgrade(t *testing.T) {
+	for _, tc := range []struct {
+		label        string
+		oldName      string
+		oldRevision  int
+		wantName     string
+		wantRevision int
+	}{
+		{"未改名", "YQM Bot", 1, "Bot", 2},
+		{"自定义名称", "工作室", 2, "工作室", 2},
+		{"主动改回旧默认名", "YQM Bot", 3, "YQM Bot", 3},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			ctx, root := t.Context(), t.TempDir()
+			db, err := sqlite.Open(ctx, root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, seedErr := db.ExecContext(ctx, `INSERT INTO main_bot_profiles(id,display_name,revision,create_time,update_time)
+				VALUES(?,?,?,1,1); PRAGMA user_version=34`, profileID, tc.oldName, tc.oldRevision)
+			if err := errors.Join(seedErr, db.Close()); err != nil {
+				t.Fatal(err)
+			}
+			db, err = sqlite.Open(ctx, root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = db.Close() })
+			profile, err := NewRepository(db).profile(ctx)
+			if err != nil || profile.ID != profileID || profile.Name != tc.wantName || profile.Revision != tc.wantRevision {
+				t.Fatalf("升级后的主对话有误: %+v %v", profile, err)
+			}
+		})
+	}
+}
+
 // TestModelSelectionRetryUsesAcceptedSnapshot 核对执行结算后仍按首次模型选择去重。
 func TestModelSelectionRetryUsesAcceptedSnapshot(t *testing.T) {
 	ctx := t.Context()
@@ -112,5 +149,21 @@ func TestModelSelectionRetryUsesAcceptedSnapshot(t *testing.T) {
 	input.Model = &other
 	if _, err := repo.accept(ctx, input); !errors.Is(err, ErrConflict) {
 		t.Fatalf("同一请求切换思考等级应返回冲突: %v", err)
+	}
+}
+
+// TestHistoricalReply 核对旧记录展示修复，保留规划、非协议正文及其他尾随内容。
+func TestHistoricalReply(t *testing.T) {
+	const raw = `{"reply":"第一行\n第二行","steps":[]}`
+	const warning = "\n\n> **Warning:** CLI compatibility notice"
+	for _, text := range []string{raw + warning, "```json\n" + raw + "\n```" + warning, raw + warning + "\n> more", raw + warning + warning} {
+		if got := HistoricalReply(text); got != "第一行\n第二行" {
+			t.Fatalf("历史正文未恢复: %q", got)
+		}
+	}
+	for _, text := range []string{raw, "说明" + warning, raw + warning + "\n{}", `{"reply":"计划","steps":[{"targetId":"other"}]}` + warning} {
+		if got := HistoricalReply(text); got != text {
+			t.Fatalf("误改历史内容: %q", got)
+		}
 	}
 }

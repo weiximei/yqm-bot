@@ -5,7 +5,7 @@ import { computed, onMounted, onScopeDispose, provide, ref, shallowRef, watch } 
 import { useMediaQuery } from '@vueuse/core'
 import { AiExecutionAccess, readAIRuntimeChoices } from '@/services/ai-runtime'
 import { GroupPhase } from '@/services/group-dispatch'
-import type { AgentSession } from '@/services/agent'
+import { readAgentSession, type AgentSession } from '@/services/agent'
 import {
   listBotConversations,
   loadBot,
@@ -25,7 +25,7 @@ import BotWelcome from './blocks/content/BotWelcome.vue'
 import MainBotConversation from './blocks/main/MainBotConversation.vue'
 import MainBotRename from './blocks/main/MainBotRename.vue'
 import { useMainBot } from './composables/useMainBot'
-import { MainBotPhase, type MainBotStep } from '@/services/main-bot'
+import { TargetKind, MainBotPhase, type MainBotStep } from '@/services/main-bot'
 import BotConfigurationDialog from './blocks/overlays/BotConfigurationDialog.vue'
 import BotDeleteDialog from './blocks/overlays/BotDeleteDialog.vue'
 import BotGroupDialog from './blocks/overlays/BotGroupDialog.vue'
@@ -89,7 +89,7 @@ function readMainSelection(): boolean {
 /** 主对话是本窗口最近一次显式选择。 */
 const mainPicked = ref(readMainSelection())
 /** 主对话使用当前名称，加载前沿用系统默认值。 */
-const mainName = computed(() => main.profile.value?.displayName ?? 'YQM Bot')
+const mainName = computed(() => main.profile.value?.displayName ?? 'Bot')
 /** 没有既有 Bot 选择时默认打开内置主对话。 */
 const mainSelected = computed(
   () => mainPicked.value || (!loading.value && !loadError.value && !selectedId.value)
@@ -99,6 +99,8 @@ const main = useMainBot(
   computed(() => props.active),
   mainSelected
 )
+/** 服务端确认的主动消息未读状态。 */
+const dailyUnread = ref(false)
 /** 置顶入口的最近活动。 */
 const mainLatest = computed(() => main.turns.value.at(-1))
 /** 名称编辑弹窗开关。 */
@@ -151,7 +153,7 @@ async function saveMainBotName(): Promise<void> {
     if (!lifetime.signal.aborted) renameOpen.value = false
   } catch (failure) {
     if (!lifetime.signal.aborted) {
-      renameError.value = failure instanceof Error ? failure.message : '无法保存主 Bot 名称'
+      renameError.value = failure instanceof Error ? failure.message : '无法保存 Bot 名称'
       renameRevision.value = main.profile.value?.nameRevision ?? renameRevision.value
     }
   } finally {
@@ -165,6 +167,11 @@ async function saveMainBotName(): Promise<void> {
 async function locateMainBotTask(step: MainBotStep): Promise<void> {
   if (!step.conversationId) return
   try {
+    if (step.kind === TargetKind.Agent) {
+      const session = await readAgentSession(step.targetId, lifetime.signal)
+      if (!lifetime.signal.aborted) emit('handoff', session)
+      return
+    }
     await returnToHistory({ id: step.conversationId, botId: step.targetId })
   } catch (failure) {
     if (!lifetime.signal.aborted)
@@ -276,18 +283,21 @@ async function openCreate(kind: BotDialogKind = BotDialogKind.Create): Promise<v
     }
   }
   if (lifetime.signal.aborted || dialog.value !== origin) return
+  templateSkill.value = undefined
   form.value = defaults
   targetId.value = ''
   operationError.value = ''
   dialog.value = kind
 }
 
+/** 当前创建表单对应的技能身份，仅创建成功后消费一次。 */ const templateSkill = ref<string>()
 /** 把模板自身的工具和内容填入独立助手表单。
  * @param template Go 提供的内置模板。
  */
 function useTemplate(template: BotTemplate): void {
   targetId.value = ''
   operationError.value = ''
+  templateSkill.value = template.skillId
   form.value = { ...template.configuration }
   dialog.value = BotDialogKind.Create
 }
@@ -396,7 +406,13 @@ async function openEdit(id: string): Promise<void> {
 async function saveConfiguration(configuration: BotConfiguration): Promise<void> {
   await perform(async () => {
     const creating = !targetId.value
-    await saveBot(targetId.value, configuration, lifetime.signal)
+    await saveBot(
+      targetId.value,
+      creating && templateSkill.value
+        ? { ...configuration, templateSkillId: templateSkill.value }
+        : configuration,
+      lifetime.signal
+    )
     if (lifetime.signal.aborted) return
     dialog.value = null
     await library.reload()
@@ -405,6 +421,12 @@ async function saveConfiguration(configuration: BotConfiguration): Promise<void>
       if (created) {
         setMainPicked(false)
         selectedId.value = created.id
+        const skillId = templateSkill.value
+        templateSkill.value = undefined
+        if (skillId) {
+          if (!lifetime.signal.aborted)
+            notice.value = '已绑定内置技能，请在 MCP 服务器授权所需工具并关联测试项目。'
+        }
       }
     }
   })
@@ -490,6 +512,7 @@ defineExpose({ returnToHistory })
         :main-selected="mainSelected"
         :main-editable="!!main.profile.value"
         :main-preview="mainLatest?.reply || mainLatest?.text || ''"
+        :daily-unread="dailyUnread"
         :loading="loading"
         @main-select="openMainBot"
         @main-rename="openMainBotRename"
@@ -508,6 +531,11 @@ defineExpose({ returnToHistory })
         :name="mainName"
         :visible="mainSelected && conversationVisible"
         :turns="main.turns.value"
+        @daily-unread="dailyUnread = $event"
+        :catalog="view.catalog"
+        :preferences="main.preferences.value"
+        @merge="main.merge"
+        @configure="main.configure"
         :can-create-bot="!loading && !loadError && !busy && !view.catalog.length"
         :error="main.error.value"
         :before="main.before.value"

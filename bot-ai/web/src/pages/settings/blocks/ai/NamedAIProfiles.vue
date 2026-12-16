@@ -12,6 +12,7 @@ import {
   useTemplateRef,
   watch
 } from 'vue'
+import FeedbackModelEditor from './FeedbackModelEditor.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
@@ -594,6 +595,13 @@ function renameEnvironment(index: number, input: string | number): void {
               @update:model-value="chooseEffort"
             />
           </div>
+          <FeedbackModelEditor
+            v-if="persisted?.enabled"
+            :target="{ connectionId: persisted.id }"
+            :version="savedSettings?.revision ?? 0"
+            :catalog="catalog"
+            :disabled="busy || launchDirty"
+          />
           <AiProgramField
             :key="selected.id"
             v-model="selected.command"

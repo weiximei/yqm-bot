@@ -112,13 +112,15 @@ test('工作区文件在 Bot 单聊中去重、检测源文件变化并保留草
   await search.press('Escape')
   await expect(draft).toHaveValue('/attach')
   await expect(draft).toBeFocused()
+  // 菜单打开会给对话区域设置 aria-hidden，按可见性排除保留挂载的主 Bot 输入框。
+  const surface = page.locator('.bot-composer-surface:visible')
   await actions.click()
   const menu = page.getByRole('menu', { name: '输入功能' })
   await expect(menu.getByRole('menuitem').first()).toHaveAccessibleName('附件')
   await expect
     .poll(async () => {
       const panel = await menu.boundingBox()
-      const composer = await page.locator('.bot-composer-surface').boundingBox()
+      const composer = await surface.boundingBox()
       return !!panel && !!composer && panel.y + panel.height <= composer.y
     })
     .toBe(true)
@@ -148,7 +150,6 @@ test('工作区文件在 Bot 单聊中去重、检测源文件变化并保留草
   await expect(opts.filter({ hasText: 'archive/登录需求.md' })).toBeVisible()
   await expect(opts.filter({ hasText: '登录链接.md' })).toHaveCount(0)
   await expect(opts.filter({ hasText: '登录索引.md' })).toHaveCount(0)
-  const surface = page.locator('.bot-composer-surface')
   const popup = list.locator('..')
   expect((await surface.boundingBox()).width).toBe((await popup.boundingBox()).width)
   await page.screenshot({ path: info.outputPath('violet-dark-search.png'), animations: 'disabled' })

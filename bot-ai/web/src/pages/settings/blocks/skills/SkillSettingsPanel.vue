@@ -15,6 +15,11 @@ import {
 } from '@/services/skills'
 import SkillAuthorDialog from './SkillAuthorDialog.vue'
 import SkillDialogFrame from './SkillDialogFrame.vue'
+import SkillActivity from './SkillActivity.vue'
+import SkillDiscovery from './SkillDiscovery.vue'
+import { centerRead, indexSchema } from '@/services/skill-center'
+import { ChatResourceOrigin } from '@/services/cli-skills'
+import SkillGovernance from './SkillGovernance.vue'
 import SkillFiles from './SkillFiles.vue'
 import SkillIcon from './SkillIcon.vue'
 import SkillImportDialog from './SkillImportDialog.vue'
@@ -40,6 +45,8 @@ const props = defineProps<{
 /** 记录最近已确认的编辑、导入或删除反馈。 */ const notice = ref('')
 /** 当前详情 ID，空时显示清单。 */ const activeId = ref('')
 /** Go 确认的当前详情，可先展示从列表取得的标题。 */ const detail = shallowRef<SkillDetail>()
+/** 经版本中心核验的只读包，按独立身份展示。 */
+const systems = shallowRef<ReturnType<typeof indexSchema.parse>>([])
 /** 当前打开的文件路径，初始为 SKILL.md。 */ const file = ref(skillMainFile)
 /** 已取得的 UTF-8 文件正文，二进制或未读取为 undefined。 */ const text = ref<string>()
 /** 文件读取失败时提供局部重试。 */ const fileError = ref('')
@@ -49,6 +56,8 @@ const props = defineProps<{
 /** 当前编辑或删除浮层。 */ const operation = ref<Operation>()
 /** 用户编辑原文件时使用的独立草稿。 */ const editText = ref('')
 /** 阶段失败反馈，关闭操作时清除。 */ const actionError = ref('')
+/** 删除前展示受影响的绑定和已受理调用。 */
+const impact = ref('')
 /** 受控编辑、删除请求的运行状态。 */ const writing = ref(false)
 /** 只有激活分类才显示浮层，切换后可从列表找回创建任务。 */
 const visibleAuthor = computed({
@@ -125,6 +134,9 @@ async function loadList(): Promise<void> {
     if (controller.signal.aborted) return
     skills.value = values
     loaded.value = true
+    const items = await centerRead('', indexSchema, controller.signal)
+    if (!controller.signal.aborted)
+      systems.value = items.filter((x) => x.origin === ChatResourceOrigin.Builtin)
   } catch (failure) {
     if (!controller.signal.aborted) error.value = message(failure)
   } finally {
@@ -380,6 +392,13 @@ onScopeDispose(() => {
           正在读取 Skills…
         </p>
         <template v-if="!activeId">
+          <details v-for="pack in systems" :key="pack.skillId" class="skill-card grid gap-2 p-3">
+            <summary class="cursor-pointer font-medium">
+              系统内置 · {{ pack.name }}
+              <span class="text-muted-foreground text-xs">v{{ pack.packageVersion }}</span>
+            </summary>
+            <SkillGovernance :slug="pack.slug" :system-id="pack.skillId" @copied="loadList" />
+          </details>
           <section
             v-if="hasTask && !authorOpen"
             class="skill-card skill-split p-3"
@@ -405,6 +424,10 @@ onScopeDispose(() => {
               >
             </div>
           </section>
+          <template v-if="active">
+            <SkillDiscovery />
+            <SkillActivity @view="view" />
+          </template>
           <SkillList
             v-if="loaded"
             :skills="skills"
@@ -413,16 +436,20 @@ onScopeDispose(() => {
             @import="importOpen = true"
           />
         </template>
-        <SkillFiles
-          v-else-if="detail"
-          :key="detail.id"
-          :skill="detail"
-          :current="file"
-          :text="text"
-          :loading="fileLoading"
-          :error="fileError"
-          @pick="pick"
-        />
+        <template v-else-if="detail"
+          ><SkillGovernance
+            @impact="impact = $event"
+            :key="detail.id + detail.revision"
+            :slug="detail.id" />
+          <SkillFiles
+            :key="detail.id"
+            :skill="detail"
+            :current="file"
+            :text="text"
+            :loading="fileLoading"
+            :error="fileError"
+            @pick="pick"
+        /></template>
       </div>
     </div>
     <SkillAuthorDialog
@@ -439,7 +466,7 @@ onScopeDispose(() => {
       :title="operation === Operation.Edit ? '编辑 Skill' : '删除「' + detail.name + '」？'"
       :icon="operation === Operation.Edit ? 'title-edit' : 'title-delete'"
       :width="operation === Operation.Edit ? 620 : 476"
-      :height="operation === Operation.Edit ? 402 : 204"
+      :height="operation === Operation.Edit ? 402 : 250"
       :description="
         operation === Operation.Edit
           ? detail.name + ' · SKILL.md'
@@ -451,7 +478,9 @@ onScopeDispose(() => {
           <span>SKILL.md <span class="text-danger">*</span></span>
           <Textarea v-model="editText" class="h-[172px] min-h-20 bg-background text-foreground" />
         </label>
-        <p v-else class="skill-muted">此操作无法撤销。</p>
+        <p v-else class="skill-muted">
+          此操作无法撤销。{{ impact }} 已发布快照和调用历史仍将保留。
+        </p>
         <p v-if="actionError" role="alert" class="mt-2 text-danger">{{ actionError }}</p>
       </div>
       <template #footer>

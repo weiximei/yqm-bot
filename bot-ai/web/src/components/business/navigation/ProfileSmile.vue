@@ -1,8 +1,11 @@
 <script setup lang="ts">
 /**
- * 导航内部装饰组件：按 Figma 375:685 的 v2 时间轴驱动原始五官 SVG mask，颜色消费统一主题。
+ * 个人菜单和内置 Bot 共用的装饰头像，按 Figma 375:685 的 v2 时间轴驱动五官 SVG mask，颜色消费统一主题。
  * engaged 表示悬停、键盘焦点或菜单打开，pressed 优先；无事件、插槽和公开方法。
- * 使用浏览器动画时钟，无计时器和共享 store；不可见时暂停，卸载时取消全部动画。
+ * 使用浏览器动画时钟，页面隐藏或窗口失焦时暂停，卸载时取消。历史头像在挂载时用 still 跳过动画及其监听。
+ * @example
+ * import ProfileSmile from '@/components/business/navigation/ProfileSmile.vue'
+ * // 在模板中使用 <ProfileSmile :size="40" :engaged="hovered" />
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useDocumentVisibility, usePreferredReducedMotion, useWindowFocus } from '@vueuse/core'
@@ -11,17 +14,21 @@ import leftEye from '@/assets/navigation/profile-eye-left.svg'
 import rightEye from '@/assets/navigation/profile-eye-right.svg'
 import mouth from '@/assets/navigation/profile-mouth.svg'
 
-/** 由个人菜单提供的交互状态，不在装饰组件处理点击或焦点。 */
+/** 尺寸和交互由调用方提供，装饰组件不接收指针或焦点。 */
 const props = withDefaults(
   defineProps<{
     /** 悬停、键盘聚焦或菜单打开时为 true，默认 false。 */
     engaged?: boolean
     /** 指针或键盘按下期间为 true，优先于 engaged，默认 false。 */
     pressed?: boolean
+    /** 笑脸的宽高，单位 CSS px，默认 28。 */
+    size?: number
+    /** 挂载时为 true 则只显示常态微笑，默认 false。 */
+    still?: boolean
   }>(),
-  { engaged: false, pressed: false }
+  { engaged: false, pressed: false, size: 28, still: false }
 )
-/** 整张笑脸的 28px 变形容器，挂载前为 null。 */
+/** 按头像尺寸缩放的变形容器，挂载前为 null。 */
 const head = ref<HTMLSpanElement | null>(null)
 /** 原始左眼素材，围绕自身中心闭合，挂载前为 null。 */
 const eyeLeft = ref<HTMLSpanElement | null>(null)
@@ -29,14 +36,6 @@ const eyeLeft = ref<HTMLSpanElement | null>(null)
 const eyeRight = ref<HTMLSpanElement | null>(null)
 /** 原始嘴部轮廓，变形独立于主题前景色，不修改 SVG 路径，挂载前为 null。 */
 const lips = ref<HTMLSpanElement | null>(null)
-/** 系统减少动态效果偏好；开启时只显示常态微笑。 */
-const reducedMotion = usePreferredReducedMotion()
-/** 页面可见性包含窗口最小化后的隐藏状态，监听随组件释放。 */
-const visibility = useDocumentVisibility()
-/** 窗口是否活动；macOS 原生隐藏未及时更新可见性时仍停止装饰动画。 */
-const windowFocused = useWindowFocus()
-/** 页面不可见或窗口失焦时暂停装饰动画，不影响菜单和业务执行。 */
-const paused = computed(() => visibility.value === 'hidden' || !windowFocused.value)
 /** 当前最多四条动画，切换状态前取消，不积累 finished 回调。 */
 let animations: Animation[] = []
 /** 动画代次，阻止已取消的退场动画再次启动空闲循环。 */
@@ -60,9 +59,9 @@ function startIdle(): void {
   const headFrames: Keyframe[] = [
     { transform: 'none', offset: 0 },
     { transform: 'none', offset: 3200 / idleDuration, easing: 'ease-out' },
-    { transform: 'translateY(-3px) rotate(6deg) scale(1.08)', offset: 3440 / idleDuration },
+    { transform: 'translateY(-3em) rotate(6deg) scale(1.08)', offset: 3440 / idleDuration },
     {
-      transform: 'translateY(-3px) rotate(6deg) scale(1.08)',
+      transform: 'translateY(-3em) rotate(6deg) scale(1.08)',
       offset: 3960 / idleDuration,
       easing: 'ease-in-out'
     },
@@ -95,13 +94,15 @@ function startIdle(): void {
 /**
  * 从当前可见姿态平滑进入目标状态，随后在空闲时重启完整静止阶段。
  * 减少动态效果时同步取消动画；不存在元素时安全返回，不影响菜单。
+ * @param reduced 是否开启系统的减少动态效果偏好。
+ * @param paused 页面隐藏或窗口失焦时为 true。
  */
-function updateMotion(): void {
+function updateMotion(reduced: boolean, paused: boolean): void {
   if (!head.value || !eyeLeft.value || !eyeRight.value || !lips.value) return
   const targets = [head.value, eyeLeft.value, eyeRight.value, lips.value]
   const current = targets.map((element) => getComputedStyle(element).transform)
   cancelAnimations()
-  if (reducedMotion.value === 'reduce') {
+  if (reduced) {
     for (const element of targets) element.style.transform = 'none'
     wasPressed = false
     return
@@ -110,12 +111,12 @@ function updateMotion(): void {
   wasPressed = props.pressed
   const expressions = [
     props.pressed
-      ? 'translateY(1px) scale(0.94)'
+      ? 'translateY(1em) scale(0.94)'
       : props.engaged
-        ? 'translateY(-3px) rotate(8deg) scale(1.12)'
+        ? 'translateY(-3em) rotate(8deg) scale(1.12)'
         : 'none',
-    props.engaged ? 'translateY(-1px)' : 'none',
-    props.engaged ? 'translateY(-1px)' : 'none',
+    props.engaged ? 'translateY(-1em)' : 'none',
+    props.engaged ? 'translateY(-1em)' : 'none',
     props.engaged ? 'scale(1.22, 1.15)' : 'none'
   ]
   animations = targets.map((element, index) =>
@@ -133,13 +134,24 @@ function updateMotion(): void {
     },
     () => {}
   )
-  if (paused.value) for (const animation of animations) animation.pause()
+  if (paused) for (const animation of animations) animation.pause()
 }
 
 onMounted(() => {
-  if (props.engaged || props.pressed) updateMotion()
+  if (props.still) return
+  /** 系统减少动态效果偏好；开启时只显示常态微笑。 */
+  const reducedMotion = usePreferredReducedMotion()
+  /** 页面是否可见，包含窗口最小化等隐藏状态。 */
+  const visibility = useDocumentVisibility()
+  /** macOS 原生隐藏未及时更新可见性时，使用窗口焦点补充判断。 */
+  const windowFocused = useWindowFocus()
+  /** 页面隐藏或窗口失焦时暂停装饰动画。 */
+  const paused = computed(() => visibility.value === 'hidden' || !windowFocused.value)
+  if (props.engaged || props.pressed) updateMotion(reducedMotion.value === 'reduce', paused.value)
   else if (reducedMotion.value !== 'reduce') startIdle()
-  watch([() => props.engaged, () => props.pressed, reducedMotion], updateMotion)
+  watch([() => props.engaged, () => props.pressed, reducedMotion], () => {
+    updateMotion(reducedMotion.value === 'reduce', paused.value)
+  })
   watch(
     paused,
     (inactive) => {
@@ -155,7 +167,12 @@ onBeforeUnmount(cancelAnimations)
 </script>
 
 <template>
-  <span ref="head" class="profile-face" aria-hidden="true">
+  <span
+    ref="head"
+    class="profile-face"
+    :style="{ '--profile-smile-size': `${props.size}px` }"
+    aria-hidden="true"
+  >
     <span class="profile-layer face-base" :style="{ maskImage: `url(${JSON.stringify(face)})` }" />
     <span
       ref="eyeLeft"
@@ -179,8 +196,9 @@ onBeforeUnmount(cancelAnimations)
 .profile-face {
   position: relative;
   display: block;
-  width: 28px;
-  height: 28px;
+  width: var(--profile-smile-size);
+  height: var(--profile-smile-size);
+  font-size: calc(var(--profile-smile-size) / 28);
   transform-origin: center;
   pointer-events: none;
 }
@@ -194,8 +212,6 @@ onBeforeUnmount(cancelAnimations)
 }
 .face-base {
   inset: 0;
-  width: 28px;
-  height: 28px;
   background: var(--primary);
 }
 .face-eye,
@@ -203,20 +219,20 @@ onBeforeUnmount(cancelAnimations)
   background: var(--primary-foreground);
 }
 .face-eye {
-  width: 2.5px;
-  height: 3.125px;
-  top: 8.6875px;
+  width: 2.5em;
+  height: 3.125em;
+  top: 8.6875em;
 }
 .eye-left {
-  left: 9px;
+  left: 9em;
 }
 .eye-right {
-  left: 16.5px;
+  left: 16.5em;
 }
 .face-mouth {
-  width: 12.2501px;
-  height: 4.75007px;
-  top: 15.375px;
-  left: 7.875px;
+  width: 12.2501em;
+  height: 4.75007em;
+  top: 15.375em;
+  left: 7.875em;
 }
 </style>

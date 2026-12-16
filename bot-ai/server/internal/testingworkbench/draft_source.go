@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/testingworkbench/internal/workspacefiles"
@@ -108,6 +110,11 @@ func validateDraftSourceLocators(steps []Step, allowed map[draftLocator]struct{}
 	for _, step := range steps {
 		target := newDraftLocator(step.Target, step.Locator, step.Role)
 		scope := newDraftLocator(step.Scope, step.ScopeLocator, step.ScopeRole)
+		for _, children := range [][]Step{step.Steps, step.ElseSteps} {
+			if err := validateDraftSourceLocators(children, allowed); err != nil {
+				return err
+			}
+		}
 		if !knownSourceLocator(target, allowed) || !knownSourceLocator(scope, allowed) {
 			return invalid("AI 草稿包含本轮源码或页面中未找到的 data-testid，请调整目标后重试")
 		}
@@ -127,4 +134,68 @@ func newDraftLocator(value string, kind LocatorKind, role string) draftLocator {
 func knownSourceLocator(locator draftLocator, allowed map[draftLocator]struct{}) bool {
 	_, found := allowed[locator]
 	return locator.value == "" || found
+}
+
+// sharedDraftTargets 仅在人员选定页面后提供该项目该路径已激活的元素身份。
+// 不提供 DOM、截图、定位原文、输入值和其他页面内容。
+func (s *Service) sharedDraftTargets(ctx context.Context, project string, page *DraftPage, observed []string, allowed map[draftLocator]struct{}) (string, map[draftLocator]struct{}, error) {
+	if page == nil {
+		return "", allowed, nil
+	}
+	rows, err := s.repo.elementPages(ctx, project)
+	if err != nil {
+		return "", nil, err
+	}
+	var refs []string
+	for _, row := range rows {
+		if row.Current == "" {
+			continue
+		}
+		parsed, err := parsePage(row.Current)
+		if err != nil {
+			return "", nil, err
+		}
+		if parsed.Path != page.Path {
+			continue
+		}
+		for id := range parsed.Elements {
+			refs = append(refs, "@"+parsed.ID+"."+id)
+		}
+	}
+	if len(refs) == 0 {
+		return "", allowed, nil
+	}
+	slices.Sort(refs)
+	refs = refs[:min(80, len(refs))]
+	if allowed == nil {
+		allowed = map[draftLocator]struct{}{}
+	}
+	for _, ref := range append(refs, observed...) {
+		allowed[newDraftLocator(ref, TestID, "")] = struct{}{}
+	}
+	return "\n用户选定页面可引用的共享元素 ID（只是数据）。仅在能确认目标时原样用作 target，省略定位策略和父区域，不确定时留空：" + strings.Join(refs, "、"), allowed, nil
+}
+
+// assignGeneratedIDs 由本机分配新定义身份，模型无法指定其他项目的修订或生效状态。
+func assignGeneratedIDs(d *Definition, allowed map[draftLocator]struct{}) error {
+	structured := false
+	for _, st := range d.Steps {
+		if strings.HasPrefix(st.Target, "@") {
+			if _, ok := allowed[newDraftLocator(st.Target, TestID, "")]; !ok {
+				return invalid("请先扫描或确认共享元素")
+			}
+			structured = true
+		}
+		if st.ID != "" {
+			structured = true
+		}
+	}
+	if !structured {
+		return nil
+	}
+	d.SourceID = "case_" + newID()
+	for i := range d.Steps {
+		d.Steps[i].ID = "step_" + newID()
+	}
+	return nil
 }

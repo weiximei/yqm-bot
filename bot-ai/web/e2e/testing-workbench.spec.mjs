@@ -2986,8 +2986,12 @@ test('测试任务从真实目录导入 Markdown 与原型图，保留部分失�
     animations: 'disabled'
   })
   await dialog.getByRole('button', { name: '导入资料' }).click()
-  await expect(page.getByText('materials/unreadable.png', { exact: true })).toBeVisible()
-  await expect(page.getByText('原型图须为有效的 PNG、JPEG 或 GIF')).toBeVisible()
+  // 导入弹窗关闭动画期间也会显示文件名，只核对已落库的资料及对应失败原因。
+  const unreadable = page.locator('.testing-panel-row').filter({
+    has: page.getByText('materials/unreadable.png', { exact: true })
+  })
+  await expect(unreadable).toBeVisible()
+  await expect(unreadable.getByText('原型图须为有效的 PNG、JPEG 或 GIF')).toBeVisible()
   await expect(page.getByText('订单取消后保留支付时间。', { exact: true }).first()).toBeVisible({
     timeout: 20000
   })
@@ -3421,71 +3425,7 @@ test('Bot 与 Agent 从原消息确认当前测试任务并读回同一报告', 
   test.setTimeout(60000)
   const site = await orderFixture()
   try {
-    const project = await put(workbench, '/api/v1/testing/projects', {
-      id: '',
-      revision: 0,
-      name: '会话验收项目',
-      environments: [{ name: '会话 QA', url: site.url, version: 'qa-1', versionPath: '/_version' }]
-    })
-    const task = await put(workbench, '/api/v1/testing/tasks', {
-      id: '',
-      projectId: project.id,
-      environmentId: project.environments[0].id,
-      name: '会话订单验收',
-      revision: 0
-    })
-    const asset = await put(workbench, '/api/v1/testing/assets', {
-      publish: true,
-      asset: {
-        id: '',
-        projectId: project.id,
-        revision: 0,
-        kind: 'case',
-        versions: [],
-        draft: {
-          name: '会话订单状态用例',
-          goal: '订单页面显示指定状态',
-          steps: [
-            step('打开订单页面', 'open', '', '/'),
-            step('核对本轮订单状态', 'text_equals', 'order.status', '{{orderState}}')
-          ]
-        }
-      }
-    })
-    const agent = { id: crypto.randomUUID(), provider: 'codex', workspaceId: '' }
-    await put(workbench, '/api/v1/agent/sessions', agent, 'POST')
-    await put(workbench, '/api/v1/testing/links', {
-      kind: 'agent',
-      sessionId: agent.id,
-      taskId: task.id,
-      disabled: true
-    })
-    const taskPath = '/api/v1/testing/tasks/' + task.id
-    await put(
-      workbench,
-      taskPath + '/requirements',
-      {
-        kind: 'agent',
-        sessionId: agent.id,
-        source: '订单页面显示指定状态',
-        expected: asset.draft.goal
-      },
-      'POST'
-    )
-    await expect
-      .poll(
-        async () => (await workbench.get(taskPath + '/acceptance')).items[0]?.requirement.assetId
-      )
-      .toBe(asset.id)
-    const { requirement } = (await workbench.get(taskPath + '/acceptance')).items[0]
-    await put(workbench, taskPath + '/requirements/' + requirement.id + '/verification', {
-      assetId: asset.id,
-      version: 1,
-      revision: 0,
-      ruleRevision: requirement.coverageRevision,
-      steps: [1]
-    })
-
+    const { project, task, agent } = await prepareGroupTask(workbench, site)
     await workbench.createBot('会话验收 Bot', 'codex')
     await page.goto(workbench.url)
     await page.getByRole('button', { name: '会话验收 Bot', exact: true }).click()
@@ -3559,6 +3499,7 @@ test('Bot 与 Agent 从原消息确认当前测试任务并读回同一报告', 
       })
       expect(different.status()).toBe(409)
       await expect(card.getByRole('status')).toHaveText('通过 · 2 / 2 步', { timeout: 20000 })
+      await expect(card.getByText(/当前验收.*有效通过 1 \/ 1/)).toBeVisible()
       await card.getByText('本轮步骤报告', { exact: true }).click()
       await expect(card.getByText('会话订单状态用例 · 核对本轮订单状态 · 通过')).toBeVisible()
       await expect(card.getByRole('link', { name: '查看完整报告' })).toHaveAttribute(
@@ -3584,6 +3525,361 @@ test('Bot 与 Agent 从原消息确认当前测试任务并读回同一报告', 
     await fullReport.close()
     const final = await workbench.get('/api/v1/testing/snapshot')
     expect(final.runs.map(({ id }) => id).sort()).toEqual(ids.sort())
+  } finally {
+    await site.close()
+  }
+})
+
+test('内置测试包通过受管代理向 Bot 和 Agent 的原消息投递独立运行，确认去重', async ({
+  page,
+  workbench
+}) => {
+  test.setTimeout(65000)
+  const site = await orderFixture()
+  try {
+    const project = await put(workbench, '/api/v1/testing/projects', {
+      id: '',
+      revision: 0,
+      name: '内置订单项目',
+      environments: [{ name: '订单 QA', url: site.url, version: 'qa-1', versionPath: '/_version' }]
+    })
+    const environmentId = project.environments[0].id
+    const task = await put(workbench, '/api/v1/testing/tasks', {
+      id: '',
+      projectId: project.id,
+      environmentId,
+      name: '内置订单任务',
+      revision: 0
+    })
+    const asset = await put(workbench, '/api/v1/testing/assets', {
+      publish: true,
+      asset: {
+        id: '',
+        projectId: project.id,
+        revision: 0,
+        kind: 'case',
+        versions: [],
+        draft: {
+          name: '订单检查',
+          steps: [
+            step('打开订单', 'open', '', '/'),
+            step('核对状态', 'text_equals', 'order.status', '待付款')
+          ]
+        }
+      }
+    })
+    const bot = await workbench.createBot('内置验收 Bot', 'codex')
+    const session = crypto.randomUUID()
+    await put(
+      workbench,
+      '/api/v1/agent/sessions',
+      { id: session, provider: 'codex', workspaceId: '' },
+      'POST'
+    )
+    await put(workbench, '/api/v1/testing/links', {
+      kind: 'agent',
+      sessionId: session,
+      taskId: task.id,
+      disabled: true
+    })
+    const { servers } = await workbench.get('/api/v1/settings/mcp-servers/overview')
+    const server = servers.find((x) => x.transport === 'builtin')
+    expect(server.check.tools).toHaveLength(17)
+    expect(server.rules).toBeUndefined()
+    const tools = [
+      'testing_project_get',
+      'testing_case_search',
+      'testing_case_generate',
+      'testing_job_get',
+      'testing_asset_get',
+      'testing_run_preview'
+    ]
+    await put(workbench, '/api/v2/mcp/servers/' + server.id + '/policy', {
+      expectedRevision: server.revision,
+      rules: Object.fromEntries(
+        tools.map((name) => [
+          name,
+          {
+            digest: server.check.digests[name],
+            agent: true,
+            bots: [bot],
+            readOnly: name !== 'testing_case_generate'
+          }
+        ])
+      )
+    })
+    await page.goto(workbench.url)
+    await page.getByRole('button', { name: '内置验收 Bot', exact: true }).click()
+    const chat = page.getByRole('region', { name: '历史对话' })
+    await chat.getByRole('button', { name: '需求与测试' }).click()
+    const panel = page.getByRole('complementary', { name: '需求与测试侧栏' })
+    await panel.getByLabel('开发任务').selectOption({ label: task.name })
+    await panel.getByRole('button', { name: '确认关联' }).click()
+    await expect(panel.getByRole('heading', { name: task.name })).toBeVisible()
+    const ids = []
+    for (const kind of ['bot', 'agent']) {
+      if (kind === 'agent')
+        await page
+          .getByRole('navigation', { name: '全局悬浮导航' })
+          .getByRole('button', { name: 'Agent 工作台', exact: true })
+          .click()
+      const input = page.getByRole('textbox', {
+        name: kind === 'bot' ? '消息内容' : 'Agent 消息内容',
+        exact: true
+      })
+      await input.fill(
+        '$builtin:yqm-testing 内置验收夹具 ' + [project.id, environmentId, asset.id].join(' ')
+      )
+      await input.press('Enter')
+      await page.getByRole('button', { name: '仅允许此次' }).click({ timeout: 12000 })
+      const card = page.getByRole('region', { name: '会话测试运行' })
+      await expect(card.getByText('订单检查', { exact: true })).toBeVisible({ timeout: 12000 })
+      const snapshot = await workbench.get('/api/v1/testing/snapshot')
+      expect(snapshot.runs).toHaveLength(ids.length)
+      const drafts = snapshot.assets.filter((a) => a.id !== asset.id)
+      expect(drafts).toHaveLength(ids.length + 1)
+      expect(drafts.every((draft) => !draft.current && !draft.versions?.length)).toBeTruthy()
+      if (kind === 'agent') await page.setViewportSize({ width: 390, height: 844 })
+      const wait = page.waitForResponse(
+        (r) => r.url().endsWith('/confirm') && r.url().includes('/run-previews/')
+      )
+      await card.getByRole('button', { name: '确认运行' }).click()
+      const response = await wait
+      expect(response.status(), await response.text()).toBe(202)
+      const run = await response.json()
+      ids.push(run.id)
+      const duplicate = await page.request.post(response.url(), {
+        data: response.request().postDataJSON()
+      })
+      expect((await duplicate.json()).id).toBe(run.id)
+      await expect(card.getByRole('status')).toContainText('通过', { timeout: 15000 })
+      await expect(card.getByRole('link', { name: '查看完整报告' })).toHaveAttribute(
+        'href',
+        run.reportPath
+      )
+    }
+    await workbench.restart()
+    const audit = await workbench.get('/api/v2/mcp/calls?server=' + server.id)
+    expect(audit.filter((entry) => entry.phase === 'succeeded').length).toBeGreaterThanOrEqual(12)
+    expect(JSON.stringify(audit)).not.toContain('核对订单状态')
+    expect((await workbench.get('/api/v1/testing/snapshot')).runs.map((x) => x.id).sort()).toEqual(
+      ids.sort()
+    )
+    expect(
+      (await workbench.get('/api/v2/skills')).filter((x) => x.origin === 'builtin')
+    ).toHaveLength(1)
+  } finally {
+    site.close()
+  }
+})
+
+/** 通过真实接口登记会话验收用例及已确认规则。
+ * @param workbench 隔离的本地服务。
+ * @param site 模拟部署环境。
+ * @returns 已保存的任务、规则和会话引用，接口失败时终止测试。
+ */
+async function prepareGroupTask(workbench, site) {
+  const project = await put(workbench, '/api/v1/testing/projects', {
+    id: '',
+    revision: 0,
+    name: '会话验收项目',
+    environments: [{ name: '会话 QA', url: site.url, version: 'qa-1', versionPath: '/_version' }]
+  })
+  const task = await put(workbench, '/api/v1/testing/tasks', {
+    id: '',
+    projectId: project.id,
+    environmentId: project.environments[0].id,
+    name: '会话订单验收',
+    revision: 0
+  })
+  const asset = await put(workbench, '/api/v1/testing/assets', {
+    publish: true,
+    asset: {
+      id: '',
+      projectId: project.id,
+      revision: 0,
+      kind: 'case',
+      versions: [],
+      draft: {
+        name: '会话订单状态用例',
+        goal: '订单页面显示指定状态',
+        steps: [
+          step('打开订单页面', 'open', '', '/'),
+          step('核对本轮订单状态', 'text_equals', 'order.status', '{{orderState}}')
+        ]
+      }
+    }
+  })
+  const agent = { id: crypto.randomUUID(), provider: 'codex', workspaceId: '' }
+  await put(workbench, '/api/v1/agent/sessions', agent, 'POST')
+  await put(workbench, '/api/v1/testing/links', {
+    kind: 'agent',
+    sessionId: agent.id,
+    taskId: task.id,
+    disabled: true
+  })
+  const taskPath = '/api/v1/testing/tasks/' + task.id
+  await put(
+    workbench,
+    taskPath + '/requirements',
+    {
+      kind: 'agent',
+      sessionId: agent.id,
+      source: '订单页面显示指定状态',
+      expected: asset.draft.goal
+    },
+    'POST'
+  )
+  await expect
+    .poll(async () => (await workbench.get(taskPath + '/acceptance')).items[0]?.requirement.assetId)
+    .toBe(asset.id)
+  const { requirement } = (await workbench.get(taskPath + '/acceptance')).items[0]
+  await put(workbench, taskPath + '/requirements/' + requirement.id + '/verification', {
+    assetId: asset.id,
+    version: 1,
+    revision: 0,
+    ruleRevision: requirement.coverageRevision,
+    steps: [1]
+  })
+
+  return { project, task, agent }
+}
+
+test('群协作验收按主任务派发，核对部署后交接缺陷并在新版本复测', async ({ page, workbench }) => {
+  test.setTimeout(110000)
+  page.setDefaultTimeout(8500)
+  const site = await orderFixture()
+  try {
+    const { project, task } = await prepareGroupTask(workbench, site)
+    const dev = await workbench.createBot('修复助手', 'codex')
+    await page.goto(workbench.url)
+    await page.getByRole('button', { name: '新增 Bot' }).click()
+    await page.getByRole('menuitem', { name: '从模板新建 Bot' }).click()
+    const templates = page.getByRole('dialog', { name: 'Bot 模板' })
+    await templates.getByLabel('搜索模板').fill('AI 测试工程师')
+    await templates.locator('.bot-template-row').filter({ hasText: 'AI 测试工程师' }).click()
+    await templates.getByRole('button', { name: '使用模板' }).click()
+    const create = page.getByRole('dialog', { name: '新建 Bot' })
+    await create.getByRole('textbox', { name: 'Bot 名称' }).fill('验收助手')
+    await create.getByRole('button', { name: '创建 Bot', exact: true }).click()
+    await expect(page.getByRole('button', { name: '验收助手', exact: true })).toBeVisible()
+    const tester = (await workbench.get('/api/v1/bots')).catalog.find(
+      (item) => item.name === '验收助手'
+    ).id
+    const res = await fetch(workbench.url + '/api/v1/bots', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'group',
+        name: '订单验证群',
+        provider: 'codex',
+        avatar: 'research',
+        members: [dev, tester],
+        instructions: '',
+        directory: ''
+      })
+    })
+    expect(res.status, await res.text()).toBe(204)
+    const group = (await workbench.get('/api/v1/bots')).catalog.find(
+      (i) => i.name === '订单验证群'
+    ).id
+    await page.goto(workbench.url)
+    await page.getByRole('button', { name: '订单验证群', exact: true }).click()
+    await page.getByRole('button', { name: '需求与测试', exact: true }).click()
+    const panel = page.getByRole('complementary', { name: '需求与测试侧栏' })
+    await panel.getByLabel('开发任务').selectOption({ label: task.name })
+    await panel.getByRole('button', { name: '确认关联' }).click()
+    await panel.getByText('主 Bot 协作验收', { exact: true }).click()
+    await panel.getByRole('combobox', { name: '开发成员', exact: true }).selectOption(dev)
+    await panel.getByRole('combobox', { name: '测试成员', exact: true }).selectOption(tester)
+    await panel.getByLabel('批准分享到群的需求').fill('核对订单状态')
+    const start = panel.getByRole('button', { name: '确认分享并派发' })
+    await start.click()
+    await expect(panel.getByText(/请核对会话关联/)).toBeVisible()
+    const server = (await workbench.get('/api/v1/settings/mcp-servers/overview')).servers.find(
+      (x) => x.transport === 'builtin'
+    )
+    await put(workbench, '/api/v2/mcp/servers/' + server.id + '/policy', {
+      expectedRevision: server.revision,
+      rules: Object.fromEntries(
+        ['testing_project_get', 'testing_run_preview'].map((name) => [
+          name,
+          { digest: server.check.digests[name], bots: [tester], groups: [group], readOnly: true }
+        ])
+      )
+    })
+    const accepted = page.waitForResponse(
+      (r) => r.url().endsWith('/handoffs') && r.request().postDataJSON().action === 'begin'
+    )
+    await start.click()
+    const response = await accepted
+    expect(response.ok(), await response.text()).toBe(true)
+    const state = await response.json()
+    const path = '/api/v1/testing/handoffs'
+    /** 重读已落库的交接，断线不触发重派。
+     * @returns 当前协作。
+     */
+    const read = () =>
+      put(
+        workbench,
+        path,
+        {
+          action: 'read',
+          groupId: group,
+          conversationId: state.conversationId,
+          testTaskId: task.id
+        },
+        'POST'
+      )
+    const confirm = panel.getByRole('button', { name: '核对部署并确认验收' })
+    await expect(confirm).toBeVisible({ timeout: 22000 })
+    expect((await read()).jobs.every((j) => j.graphRunId && j.nodeId && j.attemptId)).toBe(true)
+    await panel.getByLabel('orderState').fill('已取消')
+    const toggle = panel.getByText('主 Bot 协作验收', { exact: true })
+    await toggle.click()
+    await expect(confirm).toBeHidden()
+    await toggle.click()
+    await expect(panel.getByLabel('orderState')).toHaveValue('已取消')
+    await expect(panel.getByText(/已派发修复 0\/1 次/)).toBeVisible()
+    site.deploy('qa-wrong')
+    await confirm.click()
+    await expect(panel.getByRole('alert').first()).toBeVisible()
+    expect((await read()).testRunId).toBe('')
+    site.deploy('qa-1')
+    await confirm.click()
+    const repair = panel.getByRole('button', { name: '确认分享到群并交给开发' })
+    await expect(repair).toBeVisible({ timeout: 23000 })
+    const before = await read()
+    expect(before.share).not.toMatch(/已取消|待付款/)
+    await repair.click()
+    await expect(confirm).toBeVisible({ timeout: 22000 })
+    await panel.getByLabel('orderState').fill('已取消')
+    await confirm.click()
+    await expect(panel.getByText(/修复后请先核对/)).toBeVisible()
+    site.deploy('qa-2')
+    site.orderState('已取消')
+    await put(workbench, '/api/v1/testing/projects', {
+      ...project,
+      environments: project.environments.map((e) => ({ ...e, version: 'qa-2' }))
+    })
+    await expect(panel.getByText(/会话 QA.*qa-2/)).toBeVisible({ timeout: 10000 })
+    await panel.getByLabel('orderState').fill('已取消')
+    await confirm.click()
+    await expect(panel.getByText(/当前部署全部验收通过/)).toBeVisible({ timeout: 20000 })
+    const after = await read()
+    expect(after.previousRunId).toBe(before.testRunId)
+    expect((await workbench.get('/api/v1/testing/runs/' + after.testRunId)).previous).toBe(
+      before.testRunId
+    )
+    await workbench.restart()
+    expect((await read()).testRunId).toBe(after.testRunId)
+    await expect.poll(async () => (await read()).receiptPending ?? false).toBe(false)
+    const main = await workbench.get('/api/v2/conversations/main-bot/snapshot')
+    const receipts = main.messages.filter((m) =>
+      m.text?.includes('群协作验收 · 当前部署全部验收通过')
+    )
+    expect(receipts).toHaveLength(1)
+    expect(receipts[0].text).toContain(after.testRunId)
   } finally {
     await site.close()
   }

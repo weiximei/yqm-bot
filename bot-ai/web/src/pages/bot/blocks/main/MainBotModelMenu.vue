@@ -14,7 +14,10 @@ const props = defineProps<{
   /** 正在提交一轮时锁定模型选择。 */ disabled: boolean
 }>()
 /** 缺少可用模型时由页面打开全局 AI 设置。 */
-const emit = defineEmits<{ /** 用户打开 AI 设置。 */ settings: [] }>()
+const emit = defineEmits<{
+  /** Go 已确认的默认连接，未完成或失败时为空。 */ resolved: [choice?: BotModelChoice]
+  /** 用户打开 AI 设置。 */ settings: []
+}>()
 /** 本窗口的主对话模型覆盖项，清空后使用工作台默认连接。 */
 const choice = defineModel<BotModelChoice | undefined>({ required: true })
 /** 受限规划可用的连接。首项是 Go 解析的实际默认。 */
@@ -29,6 +32,7 @@ const active = computed(() => choice.value ?? connections.value[0])
 watch(
   () => props.preload,
   async (preload, _previous, cleanup) => {
+    emit('resolved', undefined)
     if (!preload) return
     const controller = new AbortController()
     cleanup(() => controller.abort())
@@ -44,6 +48,7 @@ watch(
         modelLabel: item.preferences?.model || item.defaultModel || '工具默认',
         preferences: item.preferences ?? { model: '', effort: Effort.Default }
       }))
+      emit('resolved', connections.value[0])
     } catch (failure) {
       if (!controller.signal.aborted)
         error.value = failure instanceof Error ? failure.message : '无法读取模型连接'

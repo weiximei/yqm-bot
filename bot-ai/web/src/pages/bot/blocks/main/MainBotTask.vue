@@ -1,5 +1,6 @@
 <script setup lang="ts">
 /** 主对话内的任务卡。显示目标轮次状态、结果和实际授权记录，定位通过事件交给首页。 */
+import McpRecords from '@/components/business/conversation/McpRecords.vue'
 import { ChevronDown } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { MainBotPhase, type MainBotStep } from '@/services/main-bot'
@@ -14,6 +15,12 @@ defineProps<{
 const emit = defineEmits<{ /** 打开当前目标会话。 */ locate: [step: MainBotStep] }>()
 /** 有限运行阶段对应的展示文案。 */
 const phaseLabels: Record<MainBotPhase, string> = {
+  [MainBotPhase.Accepted]: '已受理',
+  [MainBotPhase.Planning]: '规划中',
+  [MainBotPhase.Paused]: '已暂停',
+  [MainBotPhase.Pausing]: '正在暂停',
+  [MainBotPhase.Stopping]: '正在停止',
+  [MainBotPhase.Cancelled]: '已取消',
   [MainBotPhase.Queued]: '已排队',
   [MainBotPhase.Running]: '执行中',
   [MainBotPhase.Waiting]: '等待处理',
@@ -61,6 +68,14 @@ const phaseLabels: Record<MainBotPhase, string> = {
     >
       {{ step.text }}
     </p>
+    <p
+      v-for="item in step.skillSelection?.items"
+      :key="item.memberId || item.skillId"
+      class="text-xs text-muted-foreground"
+    >
+      平台技能 {{ item.skillId.slice(0, 8) }} · 版本 {{ item.versionId.slice(0, 8) }}
+      <span v-if="item.memberId">· 成员 {{ item.memberId.slice(0, 8) }}</span>
+    </p>
     <p v-if="step.note" class="text-xs text-muted-foreground">{{ step.note }}</p>
     <ChatReplyBody v-if="step.result" :text="step.result" />
     <details v-if="step.approvals?.length" class="group/approval mt-1 text-xs leading-[18px]">
@@ -78,12 +93,12 @@ const phaseLabels: Record<MainBotPhase, string> = {
       <ul class="grid gap-2 pl-5 text-muted-foreground">
         <li v-for="approval in step.approvals" :key="approval.id" class="grid gap-1">
           <span
-            >{{ approval.title }} ·
-            {{ approval.submitted ? '主 Bot 已提交允许' : '未确认提交' }}</span
+            >{{ approval.title }} · {{ approval.submitted ? 'Bot 已提交允许' : '未确认提交' }}</span
           >
           <span v-if="approval.scope" class="wrap-anywhere text-dim">{{ approval.scope }}</span>
         </li>
       </ul>
     </details>
+    <McpRecords v-if="step.mcpSelection" :turn="step.id" />
   </section>
 </template>

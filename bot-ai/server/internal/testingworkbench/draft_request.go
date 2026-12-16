@@ -82,7 +82,7 @@ func (s *Service) GenerateCaseDraft(ctx context.Context, request CaseDraftReques
 	request.CaseAnswers = slices.Clone(request.CaseAnswers)
 	return s.runDraft(ctx, request.ProjectID, request.RequestID, Case, func(run context.Context, progress draftProgress) (Asset, error) {
 		return s.draftCase(run, request, progress)
-	})
+	}, false)
 }
 
 // GenerateFlowDraft 通过已装配的测试服务起草或补齐测试编排，优先复用同项目用例。
@@ -102,7 +102,7 @@ func (s *Service) GenerateFlowDraft(ctx context.Context, request DraftRequest) (
 	}
 	return s.runDraft(ctx, prepared.ProjectID, prepared.RequestID, Flow, func(run context.Context, progress draftProgress) (Asset, error) {
 		return s.draftFlow(run, prepared, progress)
-	})
+	}, false)
 }
 
 // prepare 统一验收两种生成的公共参数。复制引用供业务任务在调用方断开后继续使用。

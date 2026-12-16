@@ -44,6 +44,7 @@ defineEmits<{
             <th scope="col">服务器</th>
             <th scope="col">连接方式</th>
             <th scope="col">最近检查</th>
+            <th scope="col">已授权工具</th>
             <th scope="col">启用</th>
             <th scope="col">操作</th>
           </tr>
@@ -64,9 +65,28 @@ defineEmits<{
               <div class="settings-caption mt-0.5">
                 {{ server.check ? checkTime(server.check.time) : '暂无检测记录' }}
                 <template v-if="server.check?.state === McpCheckState.Available">
-                  · {{ server.check.tools.length }} 个工具</template
+                  · {{ server.check.tools.length }} 个工具{{
+                    server.check.truncated ? '（已截断）' : ''
+                  }}</template
                 >
               </div>
+            </td>
+            <td>
+              <span v-if="!server.enabled">已停用</span>
+              <span
+                v-else-if="!server.check?.digests || server.check.state !== McpCheckState.Available"
+                >需检查</span
+              >
+              <span v-else
+                >{{
+                  server.check.tools.filter(
+                    (k) =>
+                      server.rules?.[k]?.digest === server.check?.digests?.[k] &&
+                      !!server.rules?.[k]
+                  ).length
+                }}
+                项</span
+              >
             </td>
             <td>
               <Switch

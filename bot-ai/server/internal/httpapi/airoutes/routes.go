@@ -18,6 +18,7 @@ func Register(mux *http.ServeMux, chat *botchat.ChatService, releases *toolrelea
 	if chat == nil {
 		return
 	}
+	registerFeedback(mux, chat.Feedback())
 	registerToolAuth(mux, chat)
 	if chat.Profiles() != nil {
 		registerAIProfiles(mux, chat)

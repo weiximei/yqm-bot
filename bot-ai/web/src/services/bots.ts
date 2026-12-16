@@ -482,6 +482,7 @@ function isTemplate(value: unknown): value is BotTemplate {
     typeof item.description === 'string' &&
     strings(item.abilities) &&
     isConfiguration(item.configuration) &&
+    (item.skillId === undefined || typeof item.skillId === 'string') &&
     Object.values(BotTemplateCategory).some((category) => category === item.category)
   )
 }

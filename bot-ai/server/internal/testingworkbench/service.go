@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/builtin"
 	"net/url"
 	"regexp"
 	"slices"
@@ -33,6 +34,9 @@ type ModelResolver func(context.Context, string) (ai.Model, error)
 
 // Service 管理测试领域的校验和运行状态。所有写入先经串行化，再提交到 Repository。
 type Service struct {
+	handoffs handoffRegistry // 主 Bot 交接独立串行，等待模型不占测试锁。
+	// AuthorizeTool 在启动时注入运行确认所需的实时权限核验，未装配时拒绝。
+	AuthorizeTool       func(context.Context, builtin.Scope) bool
 	repo                *Repository
 	files               ProjectFiles   // 项目源文件及归档存储，独立于执行器。
 	runners             *RunnerFactory // 执行、证据与浏览器能力共用的策略实例。
@@ -79,6 +83,19 @@ func New(ctx context.Context, repo *Repository, files ProjectFiles, runners *Run
 	if err := s.restoreWorkspaceProjects(ctx); err != nil {
 		stop()
 		return nil, fmt.Errorf("补建历史工作空间的测试项目: %w", err)
+	}
+	journals, err := list[sourceJournal](ctx, repo, journalDoc, -1)
+	if err != nil {
+		stop()
+		return nil, err
+	}
+	for _, j := range journals {
+		if len(j.Files) > 0 {
+			if err := s.restoreSources(ctx, j); err != nil && !errors.Is(err, ErrConflict) {
+				stop()
+				return nil, err
+			}
+		}
 	}
 	runs, err := list[Run](ctx, repo, runDoc, -1)
 	if err != nil {
@@ -318,6 +335,20 @@ func (s *Service) saveAssetSource(ctx context.Context, projectID string, update 
 		}
 	}
 	previous := a
+	if previous.Draft.SourceID != "" && previous.Draft.SourceID != update.Draft.SourceID {
+		return a, invalid("已保存的 V2 身份不能更改或降级")
+	}
+	if id := update.Draft.SourceID; id != "" && previous.Draft.SourceID == "" {
+		assets, err := s.repo.projectAssets(ctx, projectID)
+		if err != nil {
+			return a, err
+		}
+		for _, other := range assets {
+			if other.ID != a.ID && (other.Draft.SourceID == id || other.ID == id) {
+				return a, invalid("项目已有相同的定义身份：" + id)
+			}
+		}
+	}
 	update.Draft.Name = strings.TrimSpace(update.Draft.Name)
 	publishing := mode == saveCurrent || mode == publishVersion
 	if err := validateDraft(a.Kind, update.Draft, publishing); err != nil {
@@ -397,10 +428,8 @@ func (s *Service) saveAssetSource(ctx context.Context, projectID string, update 
 	if err := s.ensureProjectDirectory(ctx, &project); err != nil {
 		return a, err
 	}
-	rollback := func() {}
 	if usesAssetYAML(a.Kind) {
-		var err error
-		rollback, err = s.stageAssetSource(project.Directory, previous, &a, source)
+		change, err := s.prepareSource(project.Directory, previous, &a, source)
 		if err != nil {
 			return a, err
 		}
@@ -410,9 +439,18 @@ func (s *Service) saveAssetSource(ctx context.Context, projectID string, update 
 		if mode == publishVersion {
 			a.Versions[len(a.Versions)-1].Definition = a.Draft
 		}
-	}
-	if err := s.repo.save(ctx, assetDoc, a.ID, a); err != nil {
-		rollback()
+		changes := []sourceChange{change}
+		if previous.ID != "" && previous.Revision > 0 && previous.Draft.SourceID == "" && a.Draft.SourceID != "" {
+			backup, err := renderAssetYAML(a.Kind, previous.YAMLSource, previous.Draft, nil)
+			if err != nil {
+				return a, err
+			}
+			changes = append([]sourceChange{{Path: fmt.Sprintf("backups/%s-%d.yaml", a.ID, previous.Revision), After: backup}}, changes...)
+		}
+		if err := s.commitDefinitions(ctx, project, changes, []definitionWrite{{assetDoc, a.ID, a}}); err != nil {
+			return a, err
+		}
+	} else if err := s.repo.save(ctx, assetDoc, a.ID, a); err != nil {
 		return a, err
 	}
 	s.archiveAsset(project.Directory, a)
@@ -435,6 +473,9 @@ func normalizeDefinition(definition Definition) Definition {
 
 // validateDraft 在草稿写入时拒绝未知动作和错误结构，发布运行时还要求步骤齐全。
 func validateDraft(kind AssetKind, d Definition, complete bool) error {
+	if err := validateIdentities(kind, d); err != nil {
+		return err
+	}
 	if d.Name == "" || len(d.Name) > 240 || len(d.Steps) > 50 || len(d.Members) > 30 {
 		return invalid("请填写名称并检查步骤或成员数量")
 	}
@@ -570,7 +611,11 @@ func (s *Service) planAssets(ctx context.Context, a Asset, version int, generate
 			Steps: []Step{{Name: "执行已登记的 Playwright 脚本", Phase: Verify, Action: Open}}}}, nil
 	}
 	if a.Kind == Case {
-		batch := Batch{Name: d.Name, Reset: true, Steps: d.Steps, AssetID: a.ID, DataSources: d.DataSources}
+		steps, err := s.resolveElements(ctx, a.ProjectID, d)
+		if err != nil {
+			return nil, err
+		}
+		batch := Batch{Name: d.Name, Reset: true, Steps: steps, AssetID: a.ID, DataSources: d.DataSources}
 		switch {
 		case version == currentDefinitionVersion && a.Current != nil:
 			batch.CurrentRevision = a.Current.Revision
@@ -606,7 +651,16 @@ func (s *Service) planAssets(ctx context.Context, a Asset, version int, generate
 		if err != nil {
 			return nil, err
 		}
-		expansion[0].Bindings = m.Bindings
+		if a.Kind == Flow {
+			expansion[0].FlowID = a.ID
+			expansion[0].MemberID = m.MemberID
+			if expansion[0].MemberID == "" {
+				expansion[0].MemberID = fmt.Sprintf("member-%d", i+1)
+			}
+		}
+		if len(m.Bindings) > 0 {
+			expansion[0].Bindings = m.Bindings
+		}
 		batchSources := slices.Clone(expansion[0].DataSources)
 		for _, source := range d.DataSources {
 			if source.Member == i+1 {

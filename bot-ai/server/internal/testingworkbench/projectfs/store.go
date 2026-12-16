@@ -3,6 +3,7 @@ package projectfs
 
 import (
 	"crypto/rand"
+	"errors"
 	"io"
 	"io/fs"
 	"os"
@@ -50,6 +51,21 @@ func ValidDirectory(value string) bool {
 	return true
 }
 
+// rejectLinkPath 拒绝文件及祖先链接，避免两个项目经别名共享同一写入位置。
+func rejectLinkPath(root *os.Root, name string) error {
+	for name != "." && name != "" {
+		info, err := root.Lstat(name)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return fs.ErrInvalid
+		}
+		name = filepath.Dir(name)
+	}
+	return nil
+}
+
 // ReadProjectFile 读取在项目产物目录内的 UTF-8 源文件原件，读取长度由领域端限制。
 func (s *Store) ReadProjectFile(directory, path string, limit int) ([]byte, error) {
 	if !fs.ValidPath(path) || path == "." || limit < 1 {
@@ -60,6 +76,9 @@ func (s *Store) ReadProjectFile(directory, path string, limit int) ([]byte, erro
 		return nil, err
 	}
 	defer root.Close()
+	if err := rejectLinkPath(root, filepath.FromSlash(path)); err != nil {
+		return nil, err
+	}
 	return readRegularFile(root, filepath.FromSlash(path), limit)
 }
 
@@ -143,6 +162,9 @@ func (s *Store) RemoveProjectFile(directory, path string) error {
 		return err
 	}
 	defer root.Close()
+	if err := rejectLinkPath(root, filepath.FromSlash(path)); err != nil {
+		return err
+	}
 	return root.Remove(filepath.FromSlash(path))
 }
 
@@ -157,6 +179,9 @@ func (s *Store) SaveProjectFile(directory, path string, data []byte) error {
 	}
 	defer root.Close()
 	file := filepath.FromSlash(path)
+	if err := rejectLinkPath(root, file); err != nil {
+		return err
+	}
 	parent := filepath.Dir(file)
 	if err := root.MkdirAll(parent, 0o700); err != nil {
 		return err
@@ -180,6 +205,9 @@ func (s *Store) OpenProject(directory string, create bool) (*os.Root, error) {
 	}
 	defer root.Close()
 	subdir := filepath.Join(filepath.Base(s.projects), directory)
+	if err := rejectLinkPath(root, subdir); err != nil {
+		return nil, err
+	}
 	if create {
 		if err := root.MkdirAll(subdir, 0o700); err != nil {
 			return nil, err

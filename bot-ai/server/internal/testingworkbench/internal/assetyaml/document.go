@@ -14,7 +14,9 @@ import (
 )
 
 const (
-	// Version 是当前可读写的用例 YAML 版本。
+	// Structured 为包含显式身份的结构化资产版本。
+	Structured = 2
+	// Version 保留旧的无身份格式。
 	Version = 1
 	// MaxBytes 限制单份源文件的 UTF-8 字节数。
 	MaxBytes = 512 * 1024
@@ -24,6 +26,25 @@ const (
 type file[T any] struct {
 	Version int `yaml:"schemaVersion"` // 解析前校验的源文件版本。
 	Body    T   `yaml:",inline"`       // 领域调用方提供用例字段与类型。
+}
+
+// Schema 返回严格校验后的版本号，供调用方选择领域结构。
+// 例如 version, err := assetyaml.Schema(text)。
+func Schema(source string) (int, error) {
+	root, err := parse(source)
+	if err != nil {
+		return 0, err
+	}
+	v := field(root.Content[0], "schemaVersion")
+	if v != nil && v.ShortTag() == "!!int" {
+		switch v.Value {
+		case "1":
+			return Version, nil
+		case "2":
+			return Structured, nil
+		}
+	}
+	return 0, errors.New("YAML 须使用 schemaVersion: 1 或 2")
 }
 
 // Decode 读取一份非空、单文档的 UTF-8 用例，拒绝扩展标签、别名和未知字段。
@@ -43,8 +64,13 @@ func Decode[T any](source string) (T, error) {
 //
 //	source, err := assetyaml.Merge(existingSource, definition, "steps", []int{1, 0, -1})
 func Merge[T any](source string, definition T, sequenceField string, order []int) (string, error) {
+	return MergeVersion(source, definition, sequenceField, order, Version)
+}
+
+// MergeVersion 按指定版本合并节点，保留原有注释。示例见 Merge。
+func MergeVersion[T any](source string, definition T, sequenceField string, order []int, version int) (string, error) {
 	var desired yaml.Node
-	if err := desired.Encode(file[T]{Version, definition}); err != nil {
+	if err := desired.Encode(file[T]{version, definition}); err != nil {
 		return "", err
 	}
 	result := &desired
@@ -128,8 +154,8 @@ func checkNode(node *yaml.Node) error {
 func decode[T any](source string, document *yaml.Node) (T, error) {
 	var result file[T]
 	version := field(document.Content[0], "schemaVersion")
-	if version == nil || version.ShortTag() != "!!int" || version.Value != "1" {
-		return result.Body, errors.New("用例 YAML 须使用 schemaVersion: 1")
+	if version == nil || version.ShortTag() != "!!int" || (version.Value != "1" && version.Value != "2") {
+		return result.Body, errors.New("YAML 须使用 schemaVersion: 1 或 2")
 	}
 	decoder := yaml.NewDecoder(strings.NewReader(source))
 	decoder.KnownFields(true)
@@ -231,12 +257,12 @@ func matchEntries(old, desired []*yaml.Node) []int {
 	return order
 }
 
-// sameEntryIdentity 用步骤名称或稳定用例 ID 关联原有注释。
+// sameEntryIdentity 优先按 V2 成员和步骤身份保留注释，V1 步骤沿用名称。
 func sameEntryIdentity(a, b *yaml.Node) bool {
-	for _, key := range []string{"name", "id"} {
+	for _, key := range []string{"memberId", "id", "name"} {
 		left, right := field(a, key), field(b, key)
-		if left != nil && right != nil && left.Value != "" && left.Value == right.Value {
-			return true
+		if left != nil && right != nil && left.Value != "" {
+			return left.Value == right.Value
 		}
 	}
 	return false

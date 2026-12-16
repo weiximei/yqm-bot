@@ -25,16 +25,18 @@ const (
 
 // contextJob 保存原窗口的有界快照。接续工作按入队顺序处理。
 type contextJob struct {
-	ID        string     `json:"id"`                  // 按任务、窗口、消息生成的幂等键。
-	TaskID    string     `json:"taskId"`              // 提交当时关联的任务。
-	Kind      SourceKind `json:"kind"`                // 窗口类型。
-	SessionID string     `json:"sessionId"`           // 原窗口。
-	MessageID string     `json:"messageId"`           // 原始已提交消息。
-	Text      string     `json:"text"`                // 原话，无系统指令或附件注入。
-	Recent    []ai.Text  `json:"recent"`              // 同一窗口提交前的近期公开上下文。
-	Done      bool       `json:"done"`                // 已结算时清除原始内容，仅保留去重标记。
-	RunIntent bool       `json:"runIntent,omitempty"` // 会话发起测试的候选，独立于自动收集。
-	RunIssue  string     `json:"runIssue,omitempty"`  // 已判定却不能预览的公开提示。
+	// Proposal 由受管工具发起，只允许可信界面按快照提交。
+	Proposal  *toolProposal `json:"proposal,omitempty"`
+	ID        string        `json:"id"`                  // 按任务、窗口、消息生成的幂等键。
+	TaskID    string        `json:"taskId"`              // 提交当时关联的任务。
+	Kind      SourceKind    `json:"kind"`                // 窗口类型。
+	SessionID string        `json:"sessionId"`           // 原窗口。
+	MessageID string        `json:"messageId"`           // 原始已提交消息。
+	Text      string        `json:"text"`                // 原话，无系统指令或附件注入。
+	Recent    []ai.Text     `json:"recent"`              // 同一窗口提交前的近期公开上下文。
+	Done      bool          `json:"done"`                // 已结算时清除原始内容，仅保留去重标记。
+	RunIntent bool          `json:"runIntent,omitempty"` // 会话发起测试的候选，独立于自动收集。
+	RunIssue  string        `json:"runIssue,omitempty"`  // 已判定却不能预览的公开提示。
 }
 
 // contextResult 记录可追溯结论，修改既有规则时引用该规则 ID。

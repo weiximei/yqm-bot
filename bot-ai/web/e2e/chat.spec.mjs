@@ -91,7 +91,7 @@ test('Bot 发送遇到不可用的 AI 连接时，提示在公共设置检查连
   expect(disabled.ok()).toBe(true)
 
   const sent = page.waitForResponse((response) =>
-    new URL(response.url()).pathname.startsWith(`/api/v1/bots/${bot}/chat`)
+    new URL(response.url()).pathname.startsWith(`/api/v2/bots/${bot}/chat`)
   )
   await history.getByRole('button', { name: '发送消息', exact: true }).click()
   expect((await sent).status()).toBe(503)
@@ -102,7 +102,7 @@ test('Bot 发送遇到不可用的 AI 连接时，提示在公共设置检查连
   await expect(history.getByRole('status').filter({ hasText: '正在思考' })).toHaveCount(0)
 })
 
-test('Bot 单聊只在回复区显示停止按钮，首条执行事件接续思考提示', async ({
+test('Bot 单聊只在回复区显示停止按钮，首条执行事件接续头像和闪烁圆点', async ({
   page,
   workbench
 }, info) => {
@@ -128,7 +128,7 @@ test('Bot 单聊只在回复区显示停止按钮，首条执行事件接续思�
   const avatar = thinking.locator('.bot-avatar').first()
   await expect(avatar).toHaveCSS('width', '16px')
   const dots = thinking.locator('span').filter({ hasText: /^。$/ })
-  await expect(dots).toHaveCount(4)
+  await expect(dots).toHaveCount(3)
   await expect(dots.first()).toHaveCSS('animation-name', /thinking-dot/)
   const indicatorBox = await thinking.boundingBox()
   const composerBox = await chat.locator('[data-conversation-composer]').boundingBox()
@@ -142,9 +142,6 @@ test('Bot 单聊只在回复区显示停止按钮，首条执行事件接续思�
       height: composerBox.y + composerBox.height - indicatorBox.y + 24
     }
   })
-
-  await page.emulateMedia({ reducedMotion: 'reduce' })
-  await expect(dots.first()).toHaveCSS('animation-name', 'none')
 
   await writeFile(signal + '.start', '')
   await expect(reply.getByRole('button', { name: /读取项目说明.*执行中/ })).toBeVisible()

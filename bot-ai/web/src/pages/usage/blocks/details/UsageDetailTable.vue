@@ -90,6 +90,12 @@ const columns = computed(() =>
               <span class="truncate" :title="item.title">{{ item.title }}</span>
             </div>
             <p v-else class="truncate" :title="item.title">{{ item.title }}</p>
+            <p
+              v-if="item.row.ack || item.row.milestone"
+              class="text-xs font-normal text-muted-foreground"
+            >
+              含回执 {{ item.row.ack ?? 0 }} 次 · 进度 {{ item.row.milestone ?? 0 }} 次
+            </p>
           </th>
           <td v-if="group === UsageGroup.Session" class="text-muted-foreground">
             {{ item.source }}

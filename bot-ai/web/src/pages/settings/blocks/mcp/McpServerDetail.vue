@@ -11,6 +11,7 @@ import { catalogIcon, checkTime } from './presentation'
 import { McpCatalogAuth, mcpCatalog, transportLabels } from './catalog'
 import McpCheckBadge from './McpCheckBadge.vue'
 import McpDesktopSetup from './McpDesktopSetup.vue'
+import McpPolicy from './McpPolicy.vue'
 import McpIcon from './McpIcon.vue'
 
 /** 已登记的真实使用范围候选。 */
@@ -26,7 +27,9 @@ const props = defineProps<{
   /** 检查是否正在进行。 */ checking: boolean
   /** 保存或检查时禁用冲突操作。 */ busy: boolean
 }>()
-defineEmits<{
+const emit = defineEmits<{
+  /** 授权更新后的服务器。 */ saved: [server: McpServer]
+  /** 冲突后重读。 */ refresh: []
   /** 打开配置表单。 */ edit: []
   /** 更新服务器开关。 */ toggle: [enabled: boolean]
   /** 打开删除确认。 */ remove: []
@@ -116,7 +119,12 @@ function toggleFuture(includeFuture: boolean | 'indeterminate') {
           />
         </label>
       </header>
-      <div class="mcp-detail-grid">
+      <p v-if="server.transport === McpTransport.Builtin" class="settings-caption">
+        系统内置 · v{{ server.check?.packageVersion }} · 随程序升级，无需配置服务地址。{{
+          Object.keys(server.rules ?? {}).length ? '已配置工具范围' : '待授权'
+        }}
+      </p>
+      <div v-else class="mcp-detail-grid">
         <div class="min-w-0">
           <span class="settings-caption">{{
             server.transport === McpTransport.Http ? '服务器地址' : '本地启动程序'
@@ -171,7 +179,7 @@ function toggleFuture(includeFuture: boolean | 'indeterminate') {
         v-if="server.check?.state !== McpCheckState.Available && server.check?.tools.length"
         class="settings-caption"
       >
-        上次成功检查发现的工具
+        上次成功检查发现的工具，仅供查看
       </p>
       <ul v-if="server.check?.tools.length" class="flex flex-wrap gap-1" aria-label="工具列表">
         <li v-for="tool in server.check.tools" :key="tool" class="mcp-badge">
@@ -182,6 +190,12 @@ function toggleFuture(includeFuture: boolean | 'indeterminate') {
         服务器没有公开工具。
       </p>
     </section>
+    <McpPolicy
+      :server="server"
+      :busy="busy || checking"
+      @saved="emit('saved', $event)"
+      @refresh="emit('refresh')"
+    />
     <section class="settings-card mcp-block grid gap-3">
       <div>
         <h3>使用范围</h3>
@@ -224,12 +238,17 @@ function toggleFuture(includeFuture: boolean | 'indeterminate') {
       </p>
     </section>
     <footer class="mcp-split">
-      <div>
+      <div v-if="server.transport !== McpTransport.Builtin">
         <p class="mcp-section-title">凭据由本机服务保存</p>
         <p class="settings-caption">修改连接配置后需要重新检查。</p>
       </div>
       <div class="flex flex-wrap gap-2">
-        <Button variant="outline" class="mcp-danger" :disabled="busy" @click="$emit('remove')"
+        <Button
+          v-if="server.transport !== McpTransport.Builtin"
+          variant="outline"
+          class="mcp-danger"
+          :disabled="busy"
+          @click="$emit('remove')"
           ><McpIcon name="trash" />删除服务器</Button
         >
         <Button :disabled="busy || !dirty" @click="$emit('saveScope', scope)"

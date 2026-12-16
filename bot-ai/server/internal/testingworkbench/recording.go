@@ -27,7 +27,7 @@ type recordingSession struct {
 	control  sync.Mutex            // 同一次只接受一个控制或持久化操作。
 }
 
-// StartRecording 为已登记的外部 Web 环境启动独立可交互浏览器。请求返回后继续运行。
+// StartRecording 为已登记的 Web 环境启动独立可交互浏览器。请求返回后继续运行。
 // POST /api/v1/testing/recordings 使用项目、环境和 record 或 locator 模式。
 func (s *Service) StartRecording(ctx context.Context, request RecordingRequest) (RecordingSnapshot, error) {
 	driver, ok := s.browserRunner().(recordingBrowser)
@@ -41,8 +41,8 @@ func (s *Service) StartRecording(ctx context.Context, request RecordingRequest) 
 	if err := s.repo.get(ctx, projectDoc, request.ProjectID, &project); err != nil {
 		return RecordingSnapshot{}, err
 	}
-	if project.Kind != ProjectExternal {
-		return RecordingSnapshot{}, invalid("请选择无法修改源码的 Web 项目")
+	if project.Kind != ProjectExternal && project.Kind != ProjectManaged && project.Kind != "" {
+		return RecordingSnapshot{}, invalid("请选择已登记的 Web 项目")
 	}
 	env, err := environment(project, request.EnvironmentID)
 	if err != nil {
@@ -291,7 +291,7 @@ func validateRecordingControl(command RecordingControl) error {
 		if command.Action == RecordAssert && (command.Step.Action != Visible && command.Step.Action != TextEquals || !verifiesRule(*command.Step)) {
 			return invalid("请确认文本或可见性预期")
 		}
-	case RecordInput, RecordPause, RecordResume, RecordCredential, RecordConfirmLogin, RecordFinish:
+	case RecordScan, RecordInput, RecordPause, RecordResume, RecordCredential, RecordConfirmLogin, RecordFinish:
 	default:
 		return invalid("未知浏览器控制")
 	}

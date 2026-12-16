@@ -1,0 +1,1 @@
+用 testing_case_search 检索用例，再读取引用与变量。按执行顺序说明上游输出、下游输入和仍需用户填写的参数。testing_flow_validate 以工作台草稿为准，发现后向依赖时先调整顺序。

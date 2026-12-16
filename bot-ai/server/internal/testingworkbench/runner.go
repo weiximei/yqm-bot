@@ -21,6 +21,13 @@ type Runner interface {
 	Artifact(run Run, name string) ([]byte, error)
 }
 
+// CapabilityChecker 允许可选执行器在受理前声明不支持的动作、定位或会话，禁止静默切换。
+// 例如执行器实现 CheckPlan(run Run) error 后按 NewRunnerFactory 示例注册。
+type CapabilityChecker interface {
+	// CheckPlan 只读核对冻结步骤，返回包含受阻步骤的错误。
+	CheckPlan(run Run) error
+}
+
 // RunnerBuilder 在服务启动时构造一个策略。工厂在服务生命周期内复用该实例及其会话。
 type RunnerBuilder func() Runner
 

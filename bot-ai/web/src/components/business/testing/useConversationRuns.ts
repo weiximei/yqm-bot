@@ -14,7 +14,7 @@ import type { TestConversationRun, TestSource } from '@/services/testing-types'
  * @param kind 当前 Bot 或 Agent 来源。
  * @param session 当前会话 ID 的响应式读取函数。
  * @param visible 会话是否在前台的响应式读取函数。
- * @returns 按消息 ID 索引的提案及现有数据是否暂时无法更新。
+ * @returns 按消息 ID 索引的提案、读取异常标记及最后一次成功读取时间。
  */
 export function useConversationRuns(
   kind: TestSource,
@@ -22,14 +22,19 @@ export function useConversationRuns(
   visible: () => boolean
 ) {
   /** 当前会话按已保存消息 ID 建立的运行提案索引。 */
-  const runs = shallowRef(new Map<string, TestConversationRun>())
+  const runs = shallowRef(new Map<string, TestConversationRun[]>())
   /** 最近一次读取是否失败。下次成功自动恢复。 */
   const stale = ref(false)
+  /** 最后一次成功读取当前会话快照的本地时间。切换会话后清空。 */
+  const updated = ref('')
 
   watch(
     [session, visible],
     ([id, active], previous, onCleanup) => {
-      if (id !== previous?.[0]) runs.value = new Map()
+      if (id !== previous?.[0]) {
+        runs.value = new Map()
+        updated.value = ''
+      }
       stale.value = false
       if (!id || !active) return
       const lifetime = new AbortController()
@@ -43,7 +48,14 @@ export function useConversationRuns(
         try {
           const items = await testing.conversationRuns(kind, id, lifetime.signal)
           if (lifetime.signal.aborted) return
-          runs.value = new Map(items.map((item) => [item.messageId, item]))
+          const grouped = new Map<string, TestConversationRun[]>()
+          for (const item of items) {
+            const rows = grouped.get(item.messageId) ?? []
+            rows.push(item)
+            grouped.set(item.messageId, rows)
+          }
+          runs.value = grouped
+          updated.value = new Date().toLocaleTimeString()
           stale.value = false
         } catch {
           if (!lifetime.signal.aborted) stale.value = true
@@ -57,5 +69,5 @@ export function useConversationRuns(
     },
     { immediate: true }
   )
-  return { runs, stale }
+  return { runs, stale, updated }
 }

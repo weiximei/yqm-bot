@@ -35,8 +35,32 @@ async function prepareAdapter(workbench) {
  * @param {import('@playwright/test').Page} page 工作台页面。
  */
 async function verifyChart(page) {
-  const chart = page.frameLocator('iframe[title="季度报告"][sandbox="allow-scripts"]')
+  const host = page.locator('iframe[title="季度报告"][sandbox="allow-scripts"]')
+  const chart = host.contentFrame()
   await expect(chart.getByText('一月', { exact: true })).toBeVisible()
+  // 内部按钮在 iframe 内的位置稳定时，外层消息列表仍可能因图表高度回报而滚动。
+  // 等待外层位置与大小连续稳定 250 毫秒后只点击一次，避免跨坐标系的点击落到其他区域。
+  await expect
+    .poll(() =>
+      host.evaluate(async (frame) => {
+        const start = frame.getBoundingClientRect()
+        const since = performance.now()
+        while (performance.now() - since < 250) {
+          await new Promise((resolve) => requestAnimationFrame(resolve))
+          const next = frame.getBoundingClientRect()
+          if (
+            !frame.isConnected ||
+            next.top !== start.top ||
+            next.left !== start.left ||
+            next.width !== start.width ||
+            next.height !== start.height
+          )
+            return false
+        }
+        return true
+      })
+    )
+    .toBe(true)
   await chart.getByRole('button', { name: '第二季度' }).click()
   await expect(chart.getByText('四月', { exact: true })).toBeVisible()
   await expect(page.locator('body')).not.toHaveAttribute('data-visualization-escaped')

@@ -79,12 +79,29 @@ async function locatorRegion(page, step, inputs) {
   return root
 }
 
-/** 以执行和录制共用的定位策略返回当前步骤的目标。 */
+/** 以执行和录制共用的定位策略返回当前步骤的目标。
+ * @param {object} page 受控页面。
+ * @param {object} step 已校验作用域及候选的步骤。
+ * @param {Map<string,string>} inputs 当前流程输入与输出。
+ * @returns {Promise<object>} 同一范围内唯一命中的定位器，均未命中时返回首选供等待。
+ * @throws {LocatorFailure} 多匹配或多个候选指向不同控件。
+ */
 async function locateOn(page, step, inputs) {
   const root = await locatorRegion(page, step, inputs)
   const strategy = locators.get(step.locator || LocatorKind.TestID)
   if (!strategy) throw new Error('目标定位策略未登记')
-  return strategy(root, bind(step.target, inputs), step.role)
+  const primary = strategy(root, bind(step.target, inputs), step.role)
+  if (!step.alternatives?.length) return primary
+  // 所有候选只能命中同一节点。点击前判断，动作失败后不重放。
+  let chosen
+  for (const current of [primary, ...step.alternatives.map((item) => locators.get(item.type)(root, bind(item.name || item.value, inputs), item.role))]) {
+    const count = await current.count()
+    if (count > 1 || (count && chosen && await chosen.and(current).count() !== 1)) {
+      throw new LocatorFailure('元素候选不唯一或指向不同控件', Issue.Multiple, count)
+    }
+    if (count) chosen ??= current
+  }
+  return chosen || primary
 }
 
 /** 在失败现场只读采集原范围内可见且唯一的静态测试标识。

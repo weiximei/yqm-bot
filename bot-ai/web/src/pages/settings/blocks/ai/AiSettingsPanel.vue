@@ -3,6 +3,7 @@
 import { computed, ref, watch } from 'vue'
 import { AiProvider } from '@/pages/bot/types'
 import { aiProviderLabels } from '@/pages/bot/data'
+import FeedbackModelEditor from './FeedbackModelEditor.vue'
 import { Button } from '@/components/ui/button'
 import SettingsIcon from '@/components/business/settings/SettingsIcon.vue'
 import SettingsSelect from '@/components/business/settings/SettingsSelect.vue'
@@ -182,6 +183,13 @@ function manage(provider: AiProvider, login: boolean): void {
           :busy="busy"
           :icon="aiConnectionIcon(provider)"
         />
+        <FeedbackModelEditor
+          v-if="showDefaultPreferences && settings"
+          :target="{ provider }"
+          :version="settings.version"
+          :catalog="catalog"
+          :disabled="busy"
+        />
       </div>
       <p v-else class="settings-caption">启用一个本机 AI 后可设置默认工具。</p>
       <p v-if="catalogBusy && showDefaultPreferences" role="status" class="settings-caption">
@@ -272,6 +280,13 @@ function manage(provider: AiProvider, login: boolean): void {
             :busy="busy"
             :icon="aiConnectionIcon(provider)"
             expanded
+          />
+          <FeedbackModelEditor
+            v-if="connections?.connections.some((c) => c.provider === provider && c.enabled)"
+            :target="{ provider }"
+            :version="settings.version"
+            :catalog="catalog"
+            :disabled="busy"
           />
           <div class="ai-preference-row">
             <span>接入方式</span>

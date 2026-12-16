@@ -1,0 +1,5 @@
+schemaVersion: 1
+name: 检查订单入口
+steps:
+  - {name: 打开订单, phase: verify, action: open, value: /orders}
+  - {name: 核对标题, phase: verify, action: visible, locator: role, role: heading, target: 订单}

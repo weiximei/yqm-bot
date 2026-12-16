@@ -8,6 +8,7 @@ import (
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/ai/adapter"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/ai/terminal"
 	terminalhistory "git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/ai/terminal/history"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/aiprofile"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/bot"
 )
 
@@ -17,12 +18,17 @@ func (chat *ChatService) StartToolLogin(ctx context.Context, provider bot.Provid
 	if err != nil {
 		return adapter.LoginView{}, err
 	}
+	chat.feedback.Invalidate(aiprofile.Selection{ID: profile, Provider: provider})
 	return chat.toolAuth.Start(model, provider, id, profile)
 }
 
 // ToolLogin 返回由该品牌和任务共同定位的最新授权状态。
 func (chat *ChatService) ToolLogin(provider bot.Provider, id, profile string) (adapter.LoginView, error) {
-	return chat.toolAuth.State(provider, id, profile)
+	view, err := chat.toolAuth.State(provider, id, profile)
+	if err == nil && view.State == adapter.LoginConfirmed {
+		chat.feedback.Invalidate(aiprofile.Selection{ID: profile, Provider: provider})
+	}
+	return view, err
 }
 
 // CancelToolLogin 停止指定品牌本机 CLI 的登录等待。
@@ -36,6 +42,7 @@ func (chat *ChatService) LogoutTool(ctx context.Context, provider bot.Provider, 
 	if err != nil {
 		return adapter.DiagnosticView{}, err
 	}
+	chat.feedback.Invalidate(aiprofile.Selection{ID: profile, Provider: provider})
 	return chat.toolAuth.Logout(ctx, model, provider)
 }
 
@@ -79,6 +86,7 @@ func (chat *ChatService) OpenClaudeLoginTerminal(ctx context.Context, profile st
 	if err != nil {
 		return err
 	}
+	chat.feedback.Invalidate(aiprofile.Selection{ID: profile, Provider: ai.ProviderClaude})
 	return chat.toolAuth.OpenClaudeLoginTerminal(ctx, model)
 }
 

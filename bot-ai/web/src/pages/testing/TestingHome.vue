@@ -658,6 +658,17 @@ function leaveEditor(): void {
   go(navigationView.value)
 }
 
+/** 从通过的编排准备回归套件，用户保存前不激活也不自动运行。
+ * @param id 已核对的同项目流程。
+ */
+function prepareRegression(id: string): void {
+  const flow = assets.value.find((a) => a.id === id && a.kind === AssetKind.Flow)
+  if (!flow?.current) return
+  const suite = newAsset(flow.projectId, AssetKind.Suite)
+  suite.draft.name = flow.current.definition.name + ' · 回归'
+  suite.draft.members = [{ id, version: 0, bindings: {} }]
+  edit(suite)
+}
 /** 创建当前列表种类的空草稿。
  * @param assetKind 资产类别。
  */
@@ -1242,8 +1253,11 @@ function retryCoverage(id: string): Promise<void> {
           :project="view === TestingView.Overview ? project : undefined"
           :projects="snapshot.projects"
           :runs="overviewRuns"
+          :tasks="projectTasks"
           :filter="filter"
           @filter="filter = $event"
+          @requirements="section(TestingView.Requirements)"
+          @resume="go(TestingView.Task, project?.id, $event)"
           @create="configure()"
           @project="openProject"
           @run="showRun"
@@ -1281,7 +1295,8 @@ function retryCoverage(id: string): Promise<void> {
           :assets="assets"
           :runs="projectRuns"
           :has-project="!!project"
-          :external="isExternal"
+          :project="project"
+          @refresh="refresh()"
           :saved-from-trial="savedFromTrial?.projectId === project?.id ? savedFromTrial : undefined"
           @flows="section(TestingView.Flows)"
           @create="createAsset(view === TestingView.Suites ? AssetKind.Suite : AssetKind.Case)"
@@ -1412,6 +1427,7 @@ function retryCoverage(id: string): Promise<void> {
           :busy="busy"
           @back="go(TestingView.Task)"
           @confirm="confirmRule"
+          @regression="prepareRegression"
           @refresh="refresh()"
           @asset="editFromReport"
           @record="openRecording"

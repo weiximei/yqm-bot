@@ -28,6 +28,8 @@ const (
 
 // Template 是从 Desktop 移植的内置创建模板，不是已保存数据。
 type Template struct {
+	// SkillID 为创建时绑定的系统技能，不含工具授权。
+	SkillID string `json:"skillId,omitempty"`
 	// ID 是稳定的模板身份。
 	ID string `json:"id"`
 	// Category 是模板筛选分类。

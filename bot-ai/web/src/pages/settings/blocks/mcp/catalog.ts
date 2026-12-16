@@ -137,6 +137,7 @@ export function catalogDraft(entry: McpCatalogEntry): McpDraft {
 
 /** 连接方式对应的界面文案。 */
 export const transportLabels: Record<McpTransport, string> = {
+  [McpTransport.Builtin]: '系统内置',
   [McpTransport.Http]: 'Streamable HTTP',
   [McpTransport.Stdio]: 'stdio'
 }

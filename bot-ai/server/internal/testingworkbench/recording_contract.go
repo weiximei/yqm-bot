@@ -62,6 +62,8 @@ const (
 	RecordInput RecordingAction = "input"
 	// RecordScroll 在本轮视口滚动指定像素。
 	RecordScroll RecordingAction = "scroll"
+	// RecordScan 只读扫描当前视口，不触发真实点击。
+	RecordScan RecordingAction = "scan"
 	// RecordPick 只点选候选，不向页面提交点击。
 	RecordPick RecordingAction = "pick"
 	// RecordInspect 使用与执行器相同的规则检查候选。
@@ -115,8 +117,9 @@ type RecordingRequest struct {
 
 // RecordingTarget 包含一点所观察到的固定候选和实际范围。
 type RecordingTarget struct {
-	Step       Step              `json:"step"`       // 可交给现有编辑器的定位信息。
-	Diagnostic LocatorDiagnostic `json:"diagnostic"` // 使用执行策略得到的真实结果。
+	Alternatives []ElementLocator  `json:"alternatives,omitempty"` // 扫描中确认与首选定位命中同一控件的候选，点选时为空。
+	Step         Step              `json:"step"`                   // 可交给现有编辑器的定位信息。
+	Diagnostic   LocatorDiagnostic `json:"diagnostic"`             // 使用执行策略得到的真实结果。
 }
 
 // RecordingSnapshot 是本机工作台可读的即时状态，永不包含会话秘密。

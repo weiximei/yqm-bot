@@ -30,6 +30,8 @@ export interface UsageQuery {
 
 /** 一组已上报的计量。金额以百万分之一美元计量，null 表示未知。 */
 export interface UsageTotals {
+  /** 调用总数内的回执表达次数，旧服务或零次时省略。 */ ack?: number
+  /** 调用总数内的阶段表达次数，旧服务或零次时省略。 */ milestone?: number
   /** 区间内的实际请求数。 */ runs: number
   /** 已上报输入，含工具确认的缓存。 */ inputTokens: number | null
   /** 已上报输出。 */ outputTokens: number | null
@@ -142,6 +144,8 @@ function cli(raw: unknown): UsageCLI {
 function totals(data: Record<string, unknown>): UsageTotals {
   return {
     runs: count(data.runs),
+    ack: data.ack === undefined ? 0 : count(data.ack),
+    milestone: data.milestone === undefined ? 0 : count(data.milestone),
     inputTokens: nullable(data.inputTokens),
     outputTokens: nullable(data.outputTokens),
     cachedTokens: nullable(data.cachedTokens),

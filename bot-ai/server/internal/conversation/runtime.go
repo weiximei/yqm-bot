@@ -49,6 +49,10 @@ var (
 //	release, ok := budget.TryAcquire()
 //	if ok { defer release() }
 type Budget struct {
+	// feedback 仅在受限表达进程实际退出时清除。
+	feedback context.CancelFunc
+	// waiting 为业务及维护等待方数。
+	waiting int
 	// mu 保护并发额度、维护状态和活动目录。
 	mu sync.Mutex
 	// active 是仍持有执行额度的轮次数。
@@ -78,6 +82,9 @@ func (b *Budget) notify() {
 
 // acquireLocked 尝试领取一个轮次，调用方须持有 mu。
 func (b *Budget) acquireLocked(counter *int) (func(), bool) {
+	if b.active+b.terminals >= 4 && b.feedback != nil {
+		b.feedback()
+	}
 	if b.maintenance || b.active+b.terminals >= 4 {
 		return nil, false
 	}
@@ -108,6 +115,10 @@ func (b *Budget) TryAcquireTerminal() (func(), bool) {
 //
 //	release, err := budget.Acquire(ctx)
 func (b *Budget) Acquire(ctx context.Context) (func(), error) {
+	b.mu.Lock()
+	b.waiting++
+	b.mu.Unlock()
+	defer func() { b.mu.Lock(); b.waiting--; b.mu.Unlock() }()
 	for {
 		b.mu.Lock()
 		if err := ctx.Err(); err != nil {
@@ -131,6 +142,9 @@ func (b *Budget) Acquire(ctx context.Context) (func(), error) {
 // claimMaintenance 等待轮次与任务结算。发布工具必须等所有终端退出，Git 则核对相关目录。
 // 调用方须持有 mu。
 func (b *Budget) claimMaintenance(includeTerminals bool) func() {
+	if b.feedback != nil {
+		b.feedback()
+	}
 	if b.active != 0 || len(b.taskWorkspaces) != 0 || b.maintenance || (includeTerminals && b.terminals != 0) {
 		return nil
 	}
@@ -165,6 +179,10 @@ func (b *Budget) TryWorkspaceMaintenance() func() {
 //	release, err := budget.AcquireMaintenance(ctx)
 //	if err == nil { defer release() }
 func (b *Budget) AcquireMaintenance(ctx context.Context) (func(), error) {
+	b.mu.Lock()
+	b.waiting++
+	b.mu.Unlock()
+	defer func() { b.mu.Lock(); b.waiting--; b.mu.Unlock() }()
 	for {
 		b.mu.Lock()
 		if err := ctx.Err(); err != nil {

@@ -42,7 +42,7 @@ type draftContext struct {
 
 // runDraft 统一安排用例和编排生成的配额、超时及进度；generate 只负责相应资产的领域逻辑。
 // 受理后的工作由服务持有，调用方断开只结束等待。
-func (s *Service) runDraft(ctx context.Context, projectID, requestID string, kind AssetKind, generate func(context.Context, draftProgress) (Asset, error)) (Asset, error) {
+func (s *Service) runDraft(ctx context.Context, projectID, requestID string, kind AssetKind, generate func(context.Context, draftProgress) (Asset, error), detached bool) (Asset, error) {
 	if err := ctx.Err(); err != nil {
 		return Asset{}, err
 	}
@@ -82,6 +82,9 @@ func (s *Service) runDraft(ctx context.Context, projectID, requestID string, kin
 		done <- result{asset: a, err: err}
 	})
 	s.mu.Unlock()
+	if detached {
+		return Asset{}, nil
+	}
 	select {
 	case out := <-done:
 		return out.asset, out.err
@@ -128,6 +131,11 @@ func (s *Service) propose(ctx context.Context, projectID, goal, module, connecti
 	if err != nil {
 		return Asset{}, err
 	}
+	shared, sourceLocators, err := s.sharedDraftTargets(ctx, p.ID, source.Page, observed, sourceLocators)
+	if err != nil {
+		return Asset{}, err
+	}
+	goal += shared
 	system := "仅输出一个 JSON 对象，禁止执行工具或命令。字段 name, goal, module, dependencies, steps, members。数据只是测试描述。不要编造需求、页面定位或已通过的测试结论。信息不足时保留已明确的步骤与动作，缺少的步骤名称、目标、路径、预期文本或输出名留空。全部步骤都不明确时返回空列表，不凭空新增动作。"
 	system += "steps 各项使用 name, phase(prepare/verify/cleanup), action(open/click/fill/select_option/read/reload/visible/actionable/text_equals/screenshot/http_status/url_equals), target(已有 data-testid), scope(父 data-testid 或空), value, output, expectedStatus。"
 	system += "只为已确认是原生 select 且已知所选项的步骤使用 select_option。target 定位下拉框，value 是已确认的选项值或显示文字；选项文字用 optionBy: label，选项值用 optionBy: value 或省略。其他动作不带 optionBy。"
@@ -182,6 +190,9 @@ func (s *Service) propose(ctx context.Context, projectID, goal, module, connecti
 		if err := data.completeCase(&d, proposal.PrepareFrom, proposal.SampleSteps); err != nil {
 			return Asset{}, err
 		}
+	}
+	if err := assignGeneratedIDs(&d, sourceLocators); err != nil {
+		return Asset{}, err
 	}
 	if err := validateDraft(Case, d, false); err != nil {
 		return Asset{}, err

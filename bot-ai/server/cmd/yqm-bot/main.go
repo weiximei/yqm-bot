@@ -2,12 +2,23 @@
 package main
 
 import (
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/bot/mainbot/proactive"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/builtin"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/mcpservers/gateway"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/mcpservers/policy"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/testingworkbench/handoff"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/testingworkbench/mcptools"
+	"slices"
+
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/memory"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/skills/center"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/skills/contract"
 	"io/fs"
 	"log"
 	"net"
@@ -35,6 +46,7 @@ import (
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/chatresources"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/conversation"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/conversation/visualization"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/dialogue"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/httpapi"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/mcpservers"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/serverconfig"
@@ -45,6 +57,7 @@ import (
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/testingworkbench/browser"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/testingworkbench/projectfs"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/toolinstall"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/workbench/orchestration"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/workbench/profile"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/workbench/usage"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/workbench/workspace"
@@ -65,6 +78,12 @@ const (
 
 // main 解析本地启动参数，响应系统退出信号并报告启动失败。
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == gateway.BridgeFlag {
+		if gateway.Bridge() != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == terminal.HelperFlag {
 		terminal.RunHelper(os.Args[2:], os.Stdin, os.Stdout)
 		return
@@ -221,9 +240,17 @@ func runCycle(ctx context.Context, listener net.Listener, dataDir, webDir, contr
 	aiRuntime := aiprofile.NewRuntime(profiles, adapters, budget)
 	chat := botchat.NewWithRuntime(botchat.NewChatRepository(db), aiRuntime)
 	mcpService := mcpservers.New(db, dataDir)
+	if err := mcpService.Gate.Recover(ctx); err != nil {
+		return errors.Join(err, db.Close())
+	}
 	skillLibrary := skills.New(dataDir)
 	visualizations := visualization.New(dataDir)
 	resources := chatresources.New(mcpService, skillLibrary, visualizations)
+	resources.Memory = memory.New(db, dataDir, aiRuntime)
+	resources.Center, err = center.New(ctx, db, skillLibrary)
+	if err != nil {
+		return errors.Join(err, db.Close())
+	}
 	chat.SetChatResources(resources)
 	testFiles := projectfs.New(dataDir)
 	testRunners, err := testingworkbench.NewRunnerFactory(testingworkbench.RunnerPlaywright,
@@ -243,6 +270,15 @@ func runCycle(ctx context.Context, listener net.Listener, dataDir, webDir, contr
 		chat.CloseToolAuth()
 		return errors.Join(err, db.Close())
 	}
+	testingService.AuthorizeTool = mcpService.Authorized
+	if pack, e := mcptools.Package(testingService); e != nil {
+		log.Printf("内置测试资源不可用：%v", e)
+	} else if e = builtin.Register(ctx, []builtin.Package{pack}, mcpService, resources.Center); e != nil {
+		log.Printf("内置能力登记失败：%v", e)
+	}
+	daily := proactive.New(db, aiRuntime)
+	var stopDaily func()
+	stopLearning := resources.Memory.StartLearning(ctx)
 	compactionCtx, stopCompaction := context.WithCancel(ctx)
 	compactionDone := make(chan struct{})
 	go func() {
@@ -253,10 +289,19 @@ func runCycle(ctx context.Context, listener net.Listener, dataDir, webDir, contr
 	mcpCtx, stopMCPChecks := context.WithCancel(ctx)
 	mcpChecksDone := mcpService.StartStartupChecks(mcpCtx)
 	// 关闭 SQLite 前等待启动检查退出、对话终态提交和后台摘要释放查询。
+	var engine *orchestration.Service
 	closeDatabase := func() error {
+		if stopDaily != nil {
+			stopDaily()
+		}
+		stopLearning()
 		stopMCPChecks()
 		<-mcpChecksDone
+		if engine != nil {
+			engine.Close()
+		}
 		streams.Close()
+		mcpService.Gate.Close()
 		testingService.Close()
 		stopCompaction()
 		<-compactionDone
@@ -266,25 +311,67 @@ func runCycle(ctx context.Context, listener net.Listener, dataDir, webDir, contr
 		chat.CloseToolAuth()
 		return db.Close()
 	}
-	mainBot, err := mainbot.New(ctx, mainbot.NewRepository(db), library, chat, historyService, streams, budget, func(ctx context.Context, choice *mainbot.ModelSelection) (ai.Model, error) {
+	mainBot, err := mainbot.New(ctx, mainbot.NewRepository(db), library, budget, func(ctx context.Context, choice *mainbot.ModelSelection) (aiprofile.Resolved, error) {
 		selected := aiprofile.Selection{}
 		if choice != nil {
 			selected = choice.Selection
 		}
 		resolved, err := aiRuntime.Resolve(ctx, db, selected, ai.AccessRestricted)
 		if err != nil || choice == nil {
-			return resolved.Model, err
+			return resolved, err
 		}
 		if !ai.ValidModelID(resolved.Model.Mode(), choice.Preferences.Model) {
-			return nil, ai.ErrUnsupportedOption
+			return aiprofile.Resolved{}, ai.ErrUnsupportedOption
 		}
-		return aiRuntime.ApplyPreferences(resolved.Model, choice.Preferences)
+		resolved.Model, err = aiRuntime.ApplyPreferences(resolved.Model, choice.Preferences)
+		return resolved, err
 	})
 	if err != nil {
 		return errors.Join(err, closeDatabase())
 	}
+	mainBot.Memory = resources.Memory
 	agents := agent.NewWithRuntime(agent.NewRepository(db), aiRuntime)
 	agents.SetChatResources(resources)
+	mcpService.SkillAvailable = resources.Center.AvailableFor
+	mcpService.Requirements = resources.Center.Requirements
+	mcpService.Impact = resources.Center.DependenciesFor
+	resources.Center.ValidMCP = mcpService.ValidDependency
+	resources.Center.HasMCP = func(ctx context.Context, t contract.Target, name string) bool {
+		actual, err := mcpService.Target(ctx, t)
+		if err != nil {
+			return false
+		}
+		entries, err := mcpService.Catalog(ctx, actual)
+		if err != nil {
+			return false
+		}
+		for _, e := range entries {
+			if e.Reason == "" && slices.Contains(chatresources.Keys(&policy.Selection{Items: []policy.Item{e.Item}})[e.Member], name) {
+				return true
+			}
+		}
+		return false
+	}
+	resources.Center.ResolveTarget = func(ctx context.Context, t contract.Target) (contract.Target, error) {
+		if !t.Agent {
+			return chat.SkillTarget(ctx, t)
+		}
+		session, err := agents.Session(ctx, t.Owner)
+		if err != nil || session.Archived || session.Kind != conversation.AgentSessionChat || t.Member != "" || t.Conversation != "" && t.Conversation != t.Owner {
+			return contract.Target{}, conversation.ErrInput
+		}
+		t.Conversation, t.Workspace, t.Connection = t.Owner, session.WorkspaceID, session.ConnectionID
+		if t.Connection == "" {
+			t.Connection = string(session.Provider)
+		}
+		return t, nil
+	}
+	mcpService.Target = func(ctx context.Context, t contract.Target) (contract.Target, error) {
+		if !t.Agent {
+			return chat.MCPTarget(ctx, t)
+		}
+		return resources.Center.ResolveTarget(ctx, t)
+	}
 	projects := workspace.New(db)
 	git := gittool.New(ctx)
 	defer git.Close()
@@ -295,11 +382,33 @@ func runCycle(ctx context.Context, listener net.Listener, dataDir, webDir, contr
 			log.Printf("AI 测试终端采集失败: %v", err)
 		}
 	})
+	engine, err = orchestration.New(ctx, dialogue.New(db, mainbot.Project), mainbot.NewRepository(db), mainBot, library, historyService, chat, agents, streams)
+	if err != nil {
+		return errors.Join(err, closeDatabase())
+	}
+	// 只使用实际群成员和会话解析出的工具授权，个人授权不自动扩展到群。
+	testingService.ConnectHandoffs(engine, func(ctx context.Context, r handoff.Record) bool {
+		if len(r.Jobs) < 2 {
+			return false
+		}
+		view, err := mcpService.Preview(ctx, contract.Target{Owner: r.Group, Conversation: r.Session}, []string{r.Jobs[0].Member, r.Jobs[1].Member})
+		if err != nil {
+			return false
+		}
+		for _, e := range view.Entries {
+			if e.Member == r.Jobs[1].Member && e.PackageID == "yqm-testing" && e.Reason == "" && slices.Contains(e.Tools, string(mcptools.ProjectGet)) && slices.Contains(e.Tools, string(mcptools.Preview)) {
+				return true
+			}
+		}
+		return false
+	})
+	daily.OnPublished = engine.NotifyMessages
+	stopDaily = daily.Start(ctx)
 	server := &http.Server{
 		Handler: httpapi.New(listener.Addr().String(), db.PingContext, assets, httpapi.Services{
-			Streams: streams, MainBot: mainBot, Testing: testingService, Library: library, History: historyService, Chat: chat, Agents: agents,
+			Streams: streams, Engine: engine, MainBot: mainBot, Testing: testingService, Library: library, History: historyService, Chat: chat, Agents: agents,
 			Workspaces: projects, Git: git, ReviewComments: comments.New(db, projects, git, agents), DataDir: dataDir, PersonalProfile: profile.New(db), Usage: usage.New(db),
-			MCPServers: mcpService, Skills: skillLibrary, Visualizations: visualizations,
+			Daily: daily, Memory: resources.Memory, MCPServers: mcpService, Skills: skillLibrary, Visualizations: visualizations,
 			Budget: budget, Releases: releases, Installations: installations, ServerConfig: settings, Restart: restart,
 			DesktopDataID:  hex.EncodeToString(directoryHash[:]),
 			DesktopControl: control, Shutdown: shutdown,

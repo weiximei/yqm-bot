@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/mcpservers/gateway"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/mcpservers/policy"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/skills/contract"
 	"slices"
 	"time"
 
@@ -15,6 +18,8 @@ import (
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/bot/internal/persistence"
 	chatsettings "git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/bot/settings"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/conversation"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/memory"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/skills/center"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/storage"
 )
 
@@ -309,6 +314,13 @@ func (transaction chatTransaction) persistChatStart(ctx context.Context, botID, 
 		mode, modelName, first.revision, now, now, first.Speaker.ID, retryOf, snapshot.settingsRevision, snapshot.aiSettingsRevision, protocol, snapshot.resultRequested, snapshot.runtimeOverride, groupSourceID, dispatch, snapshot.parallelGroup, snapshot.worktreeID); err != nil {
 		return err
 	}
+	if snapshot.retryOf == "" && snapshot.source.id == "" && len(snapshot.replies) > 0 {
+		target := snapshot.replies[0].memoryTarget
+		target.Turn = turnID
+		if err := memory.RegisterSource(ctx, tx, target, snapshot.userText, now); err != nil {
+			return err
+		}
+	}
 	if snapshot.source.id != "" {
 		if err := writeGroupDispatch(ctx, tx, turnID, snapshot.dispatch); err != nil {
 			return err
@@ -434,4 +446,14 @@ func (tx chatTransaction) previousNative(ctx context.Context, conversation, resp
 		return "", err
 	}
 	return id, nil
+}
+
+// registerSkill 在本轮事务提交时一并登记实际接收者和版本。
+func (tx chatTransaction) registerSkill(ctx context.Context, a *center.Attempt) error {
+	return center.Register(ctx, tx.sql, a)
+}
+
+// registerMCP 与本轮受理同事务写入已选项。
+func (tx chatTransaction) registerMCP(ctx context.Context, turn string, t contract.Target, sel *policy.Selection) error {
+	return gateway.Register(ctx, tx.sql, turn, t, sel)
 }

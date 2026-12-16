@@ -3,10 +3,12 @@ package mcpservers
 import (
 	"context"
 	"errors"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/mcpservers/policy"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,7 +22,17 @@ import (
 func probe(ctx context.Context, config Config, secrets map[string]string) Check {
 	check := Check{State: Unavailable, Tools: []string{}}
 	var refused atomic.Bool
-	tools, err := probeTools(ctx, config, secrets, &refused)
+	var err error
+	if config.Transport == Stdio {
+		config.Command, err = resolveProgram(config.Command)
+		check.Program = config.Command
+	}
+	if err == nil {
+		err = connect(ctx, config, secrets, &refused, func(session *mcp.ClientSession) error {
+			_, err := declarations(ctx, session, &check)
+			return err
+		})
+	}
 	check.Time = time.Now().UnixMilli()
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
@@ -33,20 +45,32 @@ func probe(ctx context.Context, config Config, secrets map[string]string) Check 
 			check.Message = "找不到本地启动程序"
 		}
 	default:
-		check.State, check.Tools = Available, tools
+		check.State = Available
 	}
 	return check
 }
 
-// probeTools 通过传输工厂选取策略，按页读取有界工具名，避免在工作台执行任何工具。
-func probeTools(ctx context.Context, config Config, secrets map[string]string, refused *atomic.Bool) ([]string, error) {
+// resolveProgram 在用户主动检查时锁定程序绝对路径，调用时再比对。
+func resolveProgram(name string) (string, error) {
+	p, err := exec.LookPath(name)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(p) {
+		return "", ErrInput
+	}
+	return filepath.EvalSymlinks(p)
+}
+
+// connect 为一次检查或调用创建独立客户端，失败和取消都回收管道与连接。
+func connect(ctx context.Context, config Config, secrets map[string]string, refused *atomic.Bool, use func(*mcp.ClientSession) error) error {
 	var transport mcp.Transport
 	switch config.Transport {
 	case HTTP:
 		base := http.DefaultTransport.(*http.Transport).Clone()
 		defer base.CloseIdleConnections()
 		client := &http.Client{
-			Timeout:       12 * time.Second,
+			Timeout:       60 * time.Second,
 			Transport:     &authenticatedHTTP{next: base, values: secrets, refused: refused, scope: ctx},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		}
@@ -56,36 +80,46 @@ func probeTools(ctx context.Context, config Config, secrets map[string]string, r
 		cmd.Env = processEnvironment(secrets)
 		run, err := process.Start(cmd)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		pipes := &stdioPipes{run: run}
 		defer pipes.Close()
 		transport = &mcp.IOTransport{Reader: pipes, Writer: pipes}
 	default:
-		return nil, ErrInput
+		return ErrInput
 	}
 	client := mcp.NewClient(&mcp.Implementation{Name: "yqm-bot", Version: "1"}, nil)
 	session, err := client.Connect(ctx, transport, nil)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer session.Close()
-	names := []string{}
+	return use(session)
+}
+
+// declarations 拒绝重名和异常声明，仅允许前两百个完整工具进入策略。
+func declarations(ctx context.Context, session *mcp.ClientSession, check *Check) (map[string]*mcp.Tool, error) {
+	out := map[string]*mcp.Tool{}
+	check.Digests = map[string]string{}
 	if session.InitializeResult().Capabilities.Tools == nil {
-		return names, nil
+		return out, nil
 	}
-	for item, err := range session.Tools(ctx, nil) {
+	for tool, err := range session.Tools(ctx, nil) {
 		if err != nil {
 			return nil, err
 		}
-		if len(item.Name) <= 256 {
-			names = append(names, item.Name)
-		}
-		if len(names) == 200 {
+		if len(out) >= 200 {
+			check.Truncated = true
 			break
 		}
+		if tool == nil || tool.Name == "" || len(tool.Name) > 256 || out[tool.Name] != nil || tool.InputSchema == nil {
+			return nil, ErrInput
+		}
+		check.Tools = append(check.Tools, tool.Name)
+		check.Digests[tool.Name] = policy.Digest(tool)
+		out[tool.Name] = tool
 	}
-	return names, nil
+	return out, nil
 }
 
 // authenticatedHTTP 在明确选定的地址上附加认证头，跨地址重定向在客户端禁用。

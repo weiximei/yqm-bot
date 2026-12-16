@@ -8,6 +8,7 @@ import (
 	"maps"
 	"regexp"
 	"strings"
+	"time"
 
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/ai"
 )
@@ -28,6 +29,17 @@ const (
 
 // ConversationRun 是原消息下使用的测试预览或运行摘要，仅暴露交互所需的公开数据。
 type ConversationRun struct {
+	Summary     *EvidenceSummary `json:"summary,omitempty"`     // 仅关联任务仍一致时展示当前部署的实时计数，独立于冻结报告。
+	State       ProposalState    `json:"state,omitempty"`       // 工具提案状态，旧入口不传。
+	ProjectName string           `json:"projectName,omitempty"` // 确认前展示实际项目。
+	Selectable  bool             `json:"selectable,omitempty"`  // 仅当前任务允许缩小规则范围。
+
+	// Effects 展示本轮冻结的写入及清理提示。
+	Effects []string `json:"effects,omitempty"`
+	// Viewport 是预览采用的实际视口。
+	Viewport Viewport `json:"viewport,omitempty"`
+	// Previous 是申请复测的来源运行。
+	Previous  string                   `json:"previous,omitempty"`
 	ID        string                   `json:"id"`                 // 会话提案身份，用于确认。
 	MessageID string                   `json:"messageId"`          // 已提交的原消息，按会话消息身份渲染。
 	Checking  bool                     `json:"checking"`           // 受限模型仍在判定时为 true。
@@ -39,13 +51,14 @@ type ConversationRun struct {
 
 // ConversationRunProgress 是不携带测试输入、凭据和现场值的原对话报告。
 type ConversationRunProgress struct {
-	ID         string                `json:"id"`         // 完整报告的运行号。
-	ReportPath string                `json:"reportPath"` // 同一运行的工作台报告相对路径。
-	Status     Outcome               `json:"status"`     // 本轮生命周期或实测终态。
-	Completed  int                   `json:"completed"`  // 已持久化的结果步数。
-	Total      int                   `json:"total"`      // 本轮冻结的步骤数。
-	Current    string                `json:"current"`    // 下一待记录的用例，结束后为空。
-	Steps      []ConversationRunStep `json:"steps"`      // 公开步骤名和结果，按记录顺序。
+	Waiting    bool                  `json:"waiting,omitempty"` // 人工步骤仅在工作台提交。
+	ID         string                `json:"id"`                // 完整报告的运行号。
+	ReportPath string                `json:"reportPath"`        // 同一运行的工作台报告相对路径。
+	Status     Outcome               `json:"status"`            // 本轮生命周期或实测终态。
+	Completed  int                   `json:"completed"`         // 已持久化的结果步数。
+	Total      int                   `json:"total"`             // 本轮冻结的步骤数。
+	Current    string                `json:"current"`           // 下一待记录的用例，结束后为空。
+	Steps      []ConversationRunStep `json:"steps"`             // 公开步骤名和结果，按记录顺序。
 }
 
 // ConversationRunStep 是会话报告可见的步骤结果，不含页面读值或证据。
@@ -140,8 +153,45 @@ func (s *Service) ConversationRuns(ctx context.Context, kind SourceKind, session
 			case err == nil:
 				item.TaskName = run.Name
 				item.Run = summarizeConversationRun(run)
+				// 同一批消息共用一次预览。历史运行只公开当前仍关联任务的计数。
+				if run.TaskID != "" && run.TaskID == link.TaskID {
+					if !readPreview {
+						readPreview = true
+						task, preview, issue, err = s.conversationRunPreview(ctx, run.TaskID)
+						if err != nil {
+							return nil, err
+						}
+					}
+					if preview != nil {
+						item.Summary = &preview.Summary
+					}
+				}
+				if job.Proposal != nil {
+					item.State = ProposalAccepted
+				}
+				if run.Status == Running {
+					s.mu.Lock()
+					if live := s.live[run.ID]; live != nil {
+						item.Run.Waiting = live.view.Manual != nil
+					}
+					s.mu.Unlock()
+				}
 			case !errors.Is(err, ErrMissing):
 				return nil, err
+			case job.Proposal != nil:
+				p := job.Proposal
+				item.TaskName, item.Effects, item.Previous, item.Viewport = p.Name, p.Effects, p.Previous, p.Input.Viewport
+				item.State, item.ProjectName, item.Selectable = ProposalWaiting, p.ProjectName, p.Target.Kind == TaskTarget && !p.Frozen
+				if p.Rejected {
+					item.State = ProposalRejected
+					item.Issue = "已放弃本次测试。"
+				} else if time.Now().After(p.Expires) || link.TaskID != p.Linked {
+					item.State = ProposalExpired
+					item.Preview = &p.Preview
+					item.Issue = "预览已过期或会话关联已变化，请重新预览。"
+				} else {
+					item.Preview = &p.Preview
+				}
 			case job.TaskID != link.TaskID:
 				item.Issue = "会话关联的任务已变更，请重新发起测试。"
 			default:
@@ -189,7 +239,13 @@ func (s *Service) ConfirmConversationRun(ctx context.Context, kind SourceKind, s
 	if err := s.repo.get(ctx, contextDoc, id, &job); err != nil {
 		return nil, err
 	}
-	if !job.RunIntent || job.Kind != kind || job.SessionID != session || !job.Done || job.RunIssue != "" || job.TaskID == "" {
+	if !job.RunIntent || job.Kind != kind || job.SessionID != session || !job.Done || job.RunIssue != "" {
+		return nil, ErrMissing
+	}
+	if job.Proposal != nil {
+		return s.confirmTool(ctx, job, token, parameters)
+	}
+	if job.TaskID == "" {
 		return nil, ErrMissing
 	}
 	var task DevelopmentTask

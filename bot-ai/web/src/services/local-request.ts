@@ -42,6 +42,7 @@ export function object(value: unknown): Record<string, unknown> | undefined {
  * @param signal 调用方的取消信号。
  * @param body 可选 JSON 参数。
  * @param timeoutMs 请求预算，默认 8000 毫秒。握手或目录检查可使用更长的有界预算。
+ * @param headers 仅用于同源协议能力协商。
  * @returns HTTP 204 时为空，其余成功时返回待校验的 JSON。
  * @throws 网络、取消、超时、HTTP 或 JSON 解析错误。
  * @example
@@ -53,13 +54,17 @@ export async function request(
   method: Method,
   signal: AbortSignal,
   body?: object,
-  timeoutMs = 8000
+  timeoutMs = 8000,
+  headers?: Record<string, string>
 ): Promise<unknown> {
   const response = await fetch(path, {
     method,
     cache: 'no-store',
     signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
-    ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    ...(body && {
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    })
   })
   if (response.status === 204) return
   if (!response.ok) {

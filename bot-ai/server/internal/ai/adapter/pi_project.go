@@ -223,6 +223,7 @@ func (m PiModel) stream(ctx context.Context, messages []ai.Text, run ai.NativeRu
 	for _, image := range images {
 		content = append(content, piImageData{Kind: piImage, Data: image.Data, MediaType: image.MediaType})
 	}
+	messages, confirmReference := ai.ApplyReference(ctx, messages)
 	encoder := json.NewEncoder(process.Input)
 	if err := encoder.Encode(map[string]any{"type": piPrompt, "id": promptID, "message": formatPrompt(messages), "images": content}); err != nil {
 		return err
@@ -261,6 +262,7 @@ func (m PiModel) stream(ctx context.Context, messages []ai.Text, run ai.NativeRu
 				if !event.Success {
 					return ai.ErrUpstream
 				}
+				confirmReference()
 				accepted = true
 				if control != nil {
 					if err := control.Publish(ai.NativeEvent{Kind: ai.NativePromptStarted}); err != nil {

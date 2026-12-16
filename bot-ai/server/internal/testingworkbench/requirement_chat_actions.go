@@ -182,6 +182,20 @@ func (s *Service) GenerateRequirementChat(ctx context.Context, projectID, id str
 
 // LinkRequirementChat 将已经确认的规则合并到同项目任务，避免生成中移动队列记录。
 func (s *Service) LinkRequirementChat(ctx context.Context, projectID, id, taskID string) (chat.Session, error) {
+	return s.linkChat(ctx, projectID, id, taskID, "", "")
+}
+
+// CreateChatTask 从需求会话创建同项目的任务并一次提交确认规则。示例 PUT 会话 /task 传 name、environmentId。
+func (s *Service) CreateChatTask(ctx context.Context, projectID, id, name, env string) (chat.Session, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || len(name) > 240 || env == "" {
+		return chat.Session{}, ErrInput
+	}
+	return s.linkChat(ctx, projectID, id, "", name, env)
+}
+
+// linkChat 关联与新建共享事务，重试不得重复创建任务。
+func (s *Service) linkChat(ctx context.Context, projectID, id, taskID, name, env string) (chat.Session, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	current, err := s.requirementChat(ctx, projectID, id)
@@ -189,17 +203,24 @@ func (s *Service) LinkRequirementChat(ctx context.Context, projectID, id, taskID
 		return current, err
 	}
 	if current.TaskID != "" {
-		if current.TaskID != taskID {
+		if taskID != "" && current.TaskID != taskID {
 			return current, invalid("当前需求会话已关联开发任务")
 		}
 		err = s.projectRequirementChat(ctx, &current)
 		return current, err
 	}
 	var shared DevelopmentTask
-	if taskID == "" {
-		return current, invalid("请选择当前项目的开发任务")
-	}
-	if err := s.repo.get(ctx, taskDoc, taskID, &shared); err != nil {
+	if name != "" {
+		var project Project
+		if err := s.repo.get(ctx, projectDoc, projectID, &project); err != nil {
+			return current, err
+		}
+		if _, err := environment(project, env); err != nil {
+			return current, err
+		}
+		taskID = newID()
+		shared = DevelopmentTask{ID: taskID, Name: name, ProjectID: projectID, EnvironmentID: env, Requirements: []Requirement{}}
+	} else if err := s.repo.get(ctx, taskDoc, taskID, &shared); err != nil {
 		return current, err
 	}
 	if shared.ProjectID != projectID {

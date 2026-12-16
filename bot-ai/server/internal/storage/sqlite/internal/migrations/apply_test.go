@@ -186,3 +186,30 @@ func openMigrated(ctx context.Context, root string) (*sql.DB, error) {
 	}
 	return db, nil
 }
+
+// TestGrowthRollback 模拟升级中途索引依赖缺失，确保 v41 原库与已建结构一起回滚。
+func TestGrowthRollback(t *testing.T) {
+	ctx := t.Context()
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err = db.ExecContext(ctx, "PRAGMA application_id=0x59514D53;PRAGMA user_version=41;CREATE TABLE learning_sources(id TEXT);"); err != nil {
+		t.Fatal(err)
+	}
+	if err = Apply(ctx, db); err == nil {
+		t.Fatal("应拒绝缺少字段的库")
+	}
+	var version, tables int
+	if err = db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema WHERE name IN ('main_bot_proactive_settings','memory_usage_feedback')").Scan(&tables); err != nil {
+		t.Fatal(err)
+	}
+	if version != 41 || tables != 0 {
+		t.Fatal(version, tables)
+	}
+}

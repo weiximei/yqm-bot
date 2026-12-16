@@ -6,27 +6,34 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"strings"
 
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/bot"
 	botchat "git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/bot/chat"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/conversation"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/httpapi/internal/transport"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/workbench/orchestration"
 )
 
 // registerChat 通过同源 JSON POST 受理对话及单条回复的停止请求。终态沿原 NDJSON 流返回。
-func registerChat(mux *http.ServeMux, chat *botchat.ChatService, streams *conversation.TurnStreams) {
+func registerChat(mux *http.ServeMux, chat *botchat.ChatService, streams *conversation.TurnStreams, engine *orchestration.Service) {
 	registerChatImages(mux, chat)
-	mux.HandleFunc("POST /api/v1/bots/{id}/chat", func(w http.ResponseWriter, r *http.Request) {
+	sendTurn := func(w http.ResponseWriter, r *http.Request) {
 		var input botchat.TurnInput
 		if !transport.ReadJSON(w, r, &input) {
 			return
 		}
+		start := transport.FeedbackTime(r)
 		owner := r.PathValue("id")
 		key := conversation.StreamKey{Scope: conversation.StreamBot, Owner: owner, ID: input.ID}
 		transport.WriteTurnStream(w, r, streams, key, func(ctx context.Context, emit func(conversation.TurnEvent) error) error {
-			return chat.Send(ctx, owner, input, emit)
+			return engine.Native(conversation.WithFeedback(ctx, start), key, func(execution context.Context, deliver func(conversation.TurnEvent) error) error {
+				return chat.Send(execution, owner, input, deliver)
+			}, emit)
 		}, finishBotError)
-	})
+	}
+	mux.HandleFunc("POST /api/v1/bots/{id}/chat", sendTurn)
+	mux.HandleFunc("POST /api/v2/bots/{id}/chat", sendTurn)
 	mux.HandleFunc("POST /api/v1/bots/{id}/chat/replies/{reply}/native", transport.ControlNative(chat.Control))
 	mux.HandleFunc("POST /api/v1/bots/{id}/chat/turns/{turn}/stop", func(w http.ResponseWriter, r *http.Request) {
 		if !transport.ReadJSON(w, r, &struct{}{}) {
@@ -34,6 +41,7 @@ func registerChat(mux *http.ServeMux, chat *botchat.ChatService, streams *conver
 		}
 		err := chat.StopGroup(r.PathValue("id"), r.PathValue("turn"))
 		if finishBotError(w, err) {
+			engine.WithdrawFeedback(r.PathValue("turn"))
 			w.WriteHeader(http.StatusAccepted)
 		}
 	})
@@ -47,6 +55,9 @@ func registerChat(mux *http.ServeMux, chat *botchat.ChatService, streams *conver
 			return
 		}
 		if finishBotError(w, err) {
+			if id, ok := strings.CutSuffix(r.PathValue("reply"), ":assistant"); ok {
+				engine.WithdrawFeedback(id)
+			}
 			w.WriteHeader(http.StatusAccepted)
 		}
 	})

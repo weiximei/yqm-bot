@@ -119,14 +119,14 @@ func (s *Service) start(ctx context.Context, input Start, trigger Trigger, previ
 	if err != nil {
 		return Run{}, err
 	}
-	if taskID != "" && (deployment == nil || deployment.environment != env) {
+	if taskID != "" && deployment == nil || deployment != nil && deployment.environment != env {
 		return Run{}, ErrConflict
 	}
 	if input.AcceptanceToken != "" {
 		if deployment == nil {
 			return Run{}, invalid("验收范围必须归属开发任务")
 		}
-		return s.startAcceptance(ctx, p, env, input, id, taskID, deployment.evidence)
+		return s.startAcceptance(ctx, p, env, input, id, taskID, previous, deployment.evidence)
 	}
 	if err = s.repo.get(ctx, assetDoc, input.AssetID, &asset); err != nil {
 		return Run{}, err
@@ -196,8 +196,10 @@ func (s *Service) start(ctx context.Context, input Start, trigger Trigger, previ
 	r := Run{ID: id, ProjectDirectory: p.Directory, Start: input, StepDelayMS: delay, Name: def.Name, Environment: env, Status: Queued, Trigger: trigger,
 		Created: time.Now().UTC(), Previous: previous, Batches: batches, Results: make([]StepResult, 0), Rationale: notes,
 		TaskID: taskID, TaskRevision: task.Revision, Suite: asset.Kind == Suite}
-	if taskID != "" {
+	if deployment != nil {
 		r.Deployment = &deployment.evidence
+	}
+	if taskID != "" {
 		if r.Acceptance, err = s.acceptanceForPlan(ctx, task, env, batches); err != nil {
 			return Run{}, err
 		}
@@ -220,8 +222,14 @@ func (s *Service) enqueue(ctx context.Context, run Run) (Run, error) {
 	if run.RunnerKind == "" {
 		run.RunnerKind = s.runners.forPlan(run)
 	}
-	if _, err := s.runners.resolve(run.RunnerKind); err != nil {
+	engine, err := s.runners.resolve(run.RunnerKind)
+	if err != nil {
 		return Run{}, err
+	}
+	if checker, ok := engine.(CapabilityChecker); ok {
+		if err := checker.CheckPlan(run); err != nil {
+			return Run{}, invalid(err.Error())
+		}
 	}
 	baselines, err := s.runBaselines(ctx, run)
 	if err != nil {
@@ -316,6 +324,11 @@ func (s *Service) retryDeployment(ctx context.Context, id string) (*verifiedDepl
 
 // retry 将选定的冻结计划登记为新运行，调用方持有写入锁。
 func (s *Service) retry(ctx context.Context, run Run, deployment *verifiedDeployment, recovery *BrowserRecovery) (Run, error) {
+	return s.retryRequest(ctx, run, deployment, recovery, "")
+}
+
+// retryRequest 允许原消息确认指定幂等请求号，复测仍冻结原定义和输入。
+func (s *Service) retryRequest(ctx context.Context, run Run, deployment *verifiedDeployment, recovery *BrowserRecovery, request string) (Run, error) {
 	var err error
 	var current Project
 	if err = s.repo.get(ctx, projectDoc, run.Start.ProjectID, &current); err != nil {
@@ -325,7 +338,7 @@ func (s *Service) retry(ctx context.Context, run Run, deployment *verifiedDeploy
 	if err != nil {
 		return Run{}, err
 	}
-	if run.TaskID != "" {
+	if run.TaskID != "" || deployment != nil {
 		if deployment == nil || deployment.environment != env {
 			return Run{}, ErrConflict
 		}
@@ -356,7 +369,10 @@ func (s *Service) retry(ctx context.Context, run Run, deployment *verifiedDeploy
 	run.Traces = nil
 	run.Start = start
 	run.Browser, run.BrowserFailure, run.Recovery, run.Business = nil, nil, nil, ""
-	run.Start.RequestID = ""
+	run.Start.RequestID = request
+	if request != "" {
+		run.ID = "REQ-" + request
+	}
 	for i := range run.Acceptance {
 		entry := &run.Acceptance[i]
 		if !entry.Included {

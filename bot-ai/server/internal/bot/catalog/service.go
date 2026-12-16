@@ -173,6 +173,9 @@ func validateForm(form *Form, items []Item) error {
 // Save 创建助手或群聊，或在当前版本匹配时保存配置。创建后选中新记录。
 func (service *Service) Save(ctx context.Context, id string, form Form) error {
 	return service.repository.write(ctx, func(tx catalogTransaction) error {
+		if form.TemplateSkillID != "" && (id != "" || form.Kind != bot.KindAssistant) {
+			return bot.ErrInput
+		}
 		items, err := tx.readCatalog(ctx)
 		if err != nil {
 			return err

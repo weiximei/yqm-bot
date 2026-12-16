@@ -5,7 +5,7 @@
  * <ConversationActionLabel :action="actions[0]" show-shortcut />
  */
 import { computed } from 'vue'
-import { BookOpen, Save } from '@lucide/vue'
+import { BookOpen, Plug, Save } from '@lucide/vue'
 import ConversationFileIcon from './ConversationFileIcon.vue'
 import { ConversationActionId, type ConversationAction } from './conversation-actions'
 
@@ -22,6 +22,7 @@ const glyph = computed(() => {
       return 'action-paperclip'
     case ConversationActionId.FinishTask:
       return 'action-target'
+    case ConversationActionId.Mcp:
     case ConversationActionId.Teach:
     case ConversationActionId.SaveDraft:
       return undefined
@@ -33,6 +34,11 @@ const glyph = computed(() => {
 
 <template>
   <ConversationFileIcon v-if="glyph" :name="glyph" class="text-muted-foreground" />
+  <Plug
+    v-else-if="action.id === ConversationActionId.Mcp"
+    class="size-4 shrink-0 text-muted-foreground"
+    aria-hidden="true"
+  />
   <Save
     v-else-if="action.id === ConversationActionId.SaveDraft"
     class="size-4 shrink-0 text-muted-foreground"

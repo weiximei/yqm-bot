@@ -24,6 +24,7 @@ export enum CliSkillSource {
 /** 聊天资源实际配置的位置。 */
 export enum ChatResourceOrigin {
   /** CLI 原生目录。 */ CLI = 'cli',
+  /** 随本机服务发布的官方能力。 */ Builtin = 'builtin',
   /** 平台设置。 */ Platform = 'platform',
   /** 已登记项目。 */ Project = 'project'
 }
@@ -60,9 +61,9 @@ function isSkill(value: unknown): value is CliSkill {
   return (
     typeof entry?.name === 'string' &&
     typeof entry.insert === 'string' &&
-    (entry.origin === ChatResourceOrigin.Platform
+    (entry.origin === ChatResourceOrigin.Platform || entry.origin === ChatResourceOrigin.Builtin
       ? /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,79}$/.test(entry.name) &&
-        entry.insert === '$platform:' + entry.name
+        entry.insert === '$' + entry.origin + ':' + entry.name
       : isCLIInvocationName(entry.name) &&
         ['$', '/', '/skill:', '@'].some((prefix) => entry.insert === prefix + entry.name)) &&
     (entry.origin === undefined ||

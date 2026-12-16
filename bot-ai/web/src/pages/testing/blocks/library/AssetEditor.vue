@@ -209,6 +209,11 @@ function edit(at: number): void {
  * @param value 已编辑步骤。
  */
 function updateStep(value: TestStep): void {
+  if (draft.value.draft.sourceId)
+    value = {
+      ...value,
+      id: draft.value.draft.steps[index.value]?.id ?? 'step_' + crypto.randomUUID()
+    }
   if (index.value < 0) {
     draft.value.draft.steps.push(value)
     yaml.stepOrder.value.push(-1)
@@ -219,6 +224,11 @@ function updateStep(value: TestStep): void {
  * @param value 已编辑的版本引用。
  */
 function updateMember(value: TestMember): void {
+  if (draft.value.draft.sourceId)
+    value = {
+      ...value,
+      memberId: draft.value.draft.members[index.value]?.memberId ?? 'member_' + crypto.randomUUID()
+    }
   if (index.value < 0) {
     draft.value.draft.members.push(value)
     if (hasYAML.value) yaml.stepOrder.value.push(-1)
@@ -261,6 +271,13 @@ function removeStep(at: number): void {
  * @param replace 是否替换原成员。
  */
 function chooseFlowMember(at: number, member: TestMember, replace: boolean): void {
+  if (draft.value.draft.sourceId)
+    member = {
+      ...member,
+      memberId:
+        (replace ? draft.value.draft.members[at]?.memberId : undefined) ??
+        'member_' + crypto.randomUUID()
+    }
   draft.value.draft.members.splice(at, replace ? 1 : 0, member)
   if (!replace) yaml.stepOrder.value.splice(at, 0, -1)
 }
@@ -541,11 +558,7 @@ function removeMember(at: number): void {
               <Button size="xs" variant="outline" @click="edit(at)">
                 <TestingActionIcon name="edit" />编辑步骤
               </Button>
-              <Button
-                v-if="external && step.target"
-                size="xs"
-                variant="outline"
-                @click="semanticIndex = at"
+              <Button v-if="step.target" size="xs" variant="outline" @click="semanticIndex = at"
                 ><TestingActionIcon name="pick" />步骤定位</Button
               >
               <Button size="icon-xs" variant="ghost" aria-label="删除步骤" @click="removeStep(at)"
@@ -609,7 +622,7 @@ function removeMember(at: number): void {
           </div>
         </template>
       </article>
-      <article v-if="external && semanticStep && semanticIndex !== undefined" class="testing-panel">
+      <article v-if="semanticStep && semanticIndex !== undefined" class="testing-panel">
         <div class="testing-panel-heading"><h3>步骤定位 · {{ semanticStep.name }}</h3></div>
         <dl class="testing-meta">
           <dt>策略</dt>

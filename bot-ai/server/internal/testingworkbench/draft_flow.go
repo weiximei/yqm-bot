@@ -61,7 +61,11 @@ func (s *Service) draftFlow(ctx context.Context, request DraftRequest, progress 
 	}
 	prompt := flowDraftPrompt(data.cases, prior) + data.prompt() +
 		"只从唯一可用的前序输出提出绑定；例如 selectedOrder 使用 {{orderId}}。业务标识不能写成常量。信息不足时让该参数由运行者确认。上传只使用登记夹具。自由文本样例可在对应环节的 sampleSteps 列出从 1 开始的步骤号。"
-	modelGoal := goal + source
+	shared, locators, err := s.sharedDraftTargets(ctx, project.ID, request.Page, observed, locators)
+	if err != nil {
+		return Asset{}, err
+	}
+	modelGoal := goal + source + shared
 	if request.Page != nil {
 		ids, _ := json.Marshal(observed)
 		modelGoal += fmt.Sprintf("\n\n选定的起始页面：%s\n已观察的 data-testid：%s", request.Page.Path, ids)
@@ -191,7 +195,10 @@ func (s *Service) saveFlowProposal(ctx context.Context, projectID, goal, module 
 			def.DataSources = nil
 			err := data.completeCase(&def, "", suggestion.SampleSteps)
 			if err == nil {
-				err = validateGeneratedFlowCase(def, goal, locators, page)
+				err = assignGeneratedIDs(&def, locators)
+				if err == nil {
+					err = validateGeneratedFlowCase(def, goal, locators, page)
+				}
 			}
 			if err != nil {
 				member = missingFlowMember(Member{}, strings.TrimSuffix(err.Error(), ": "+ErrInput.Error()))
@@ -207,6 +214,19 @@ func (s *Service) saveFlowProposal(ctx context.Context, projectID, goal, module 
 			member = missingFlowMember(member, "补充这一环节的页面、操作和预期")
 		}
 		draft.Members[i] = member
+	}
+	if prior.Draft.SourceID != "" || slices.ContainsFunc(newCases, func(a Asset) bool { return a.Draft.SourceID != "" }) {
+		draft.SourceID = prior.Draft.SourceID
+		if draft.SourceID == "" {
+			draft.SourceID = "flow_" + newID()
+		}
+		for i := range draft.Members {
+			if i < len(prior.Draft.Members) && prior.Draft.Members[i].MemberID != "" {
+				draft.Members[i].MemberID = prior.Draft.Members[i].MemberID
+			} else {
+				draft.Members[i].MemberID = "member_" + newID()
+			}
+		}
 	}
 	if err := s.completeFlowData(ctx, &draft, prior.Draft, available, generated, goal); err != nil {
 		return Asset{}, err
@@ -305,22 +325,16 @@ func (s *Service) commitFlowDraft(ctx context.Context, project Project, prior, f
 	if err := s.ensureProjectDirectory(ctx, &project); err != nil {
 		return Asset{}, err
 	}
-	rollbacks := make([]func(), 0, len(cases)+1)
-	committed := false
-	defer func() {
-		if !committed {
-			for i := len(rollbacks) - 1; i >= 0; i-- {
-				rollbacks[i]()
-			}
-		}
-	}()
+	changes := make([]sourceChange, 0, len(cases)+1)
+	writes := make([]definitionWrite, 0, len(cases)+1)
 	for i := range cases {
-		rollback, err := s.stageAssetSource(project.Directory, Asset{ID: cases[i].ID, Kind: Case}, &cases[i], nil)
+		change, err := s.prepareSource(project.Directory, Asset{ID: cases[i].ID, Kind: Case}, &cases[i], nil)
 		if err != nil {
 			return Asset{}, err
 		}
-		rollbacks = append(rollbacks, rollback)
 		cases[i].Current.Definition = cases[i].Draft
+		changes = append(changes, change)
+		writes = append(writes, definitionWrite{assetDoc, cases[i].ID, cases[i]})
 	}
 	var edit *AssetYAMLEdit
 	if len(prior.Draft.Members) > 0 {
@@ -333,14 +347,14 @@ func (s *Service) commitFlowDraft(ctx context.Context, project Project, prior, f
 	if source.ID == "" {
 		source = Asset{ID: flow.ID, Kind: Flow}
 	}
-	rollback, err := s.stageAssetSource(project.Directory, source, &flow, edit)
+	change, err := s.prepareSource(project.Directory, source, &flow, edit)
 	if err != nil {
 		return Asset{}, err
 	}
-	rollbacks = append(rollbacks, rollback)
-	if err := s.repo.saveFlowDraft(ctx, flow, cases); err != nil {
+	changes = append(changes, change)
+	writes = append(writes, definitionWrite{assetDoc, flow.ID, flow})
+	if err := s.commitDefinitions(ctx, project, changes, writes); err != nil {
 		return Asset{}, err
 	}
-	committed = true
 	return flow, nil
 }

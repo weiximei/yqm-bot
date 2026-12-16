@@ -4,6 +4,8 @@ import { desktopApplication } from '@/services/desktop-updates'
 
 /** 设置页的分类，枚举值用于分类深链接。 */
 export enum SettingsTab {
+  /** 长期记忆及模型外发权限。 */ Memory = 'memory',
+  /** 数据占用与安全清理预览。 */ Storage = 'storage',
   /** AI 连接与新会话偏好，默认分类。 */ Ai = 'ai',
   /** 公共 MCP 服务器。 */ Mcp = 'mcp',
   /** 本机依赖检测及安装进度。 */ Environment = 'environment',
@@ -105,6 +107,18 @@ export const settingsCategories: readonly SettingsCategory[] = [
     label: '我的 Skills',
     description: '创建、导入和整理保存在本机的个人 Skills。',
     icon: SettingsNavigationIcon.Skills
+  },
+  {
+    id: SettingsTab.Memory,
+    label: '记忆中心',
+    description: '保存长期偏好与项目规则，管理哪些对话和连接可以读取。',
+    icon: SettingsNavigationIcon.Skills
+  },
+  {
+    id: SettingsTab.Storage,
+    label: '数据与存储',
+    description: '查看本机数据占用与可复用空间。',
+    icon: SettingsNavigationIcon.Workspace
   },
   {
     id: SettingsTab.Workspace,

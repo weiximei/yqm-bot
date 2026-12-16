@@ -1,6 +1,8 @@
 <script setup lang="ts">
 /** 共用的工作台、CLI 命令和 Skill 补全。`/` 使用正式会话目录，首次使用品牌预读的目录。
  * `$` 显示 CLI 公布的 Skill 及当前范围内带来源的资源，选择只更新草稿，收起时取消查询。
+ * mcpMenu 将本轮选择和单个服务器引用放入斜杠目录，重开时刷新可用范围，关闭不改已有选择。
+ * 主对话用 platformOnly 从个人库读取已启用条目，选择后插入 $platform:别名，由服务复核版本及权限。
  * 放在 InputGroup 内，弹窗沿该输入框的外边框对齐，命令和 Skill 列表共用工作台的细滚动条。
  * @example
  * <InputGroup>
@@ -23,14 +25,18 @@ import {
   type CliSkillCatalog,
   type CliSkillScope
 } from '@/services/cli-skills'
+import { centerRead, indexSchema } from '@/services/skill-center'
 import { useCLICommandCatalog } from './useCLICommandCatalog'
+import McpStatusDot from './McpStatusDot.vue'
 import ConversationActionLabel from './ConversationActionLabel.vue'
 import ConversationFileIcon from './ConversationFileIcon.vue'
-import { ConversationActionId, type ConversationAction } from './conversation-actions'
+import { ConversationActionId, type McpMenu, type ConversationAction } from './conversation-actions'
 
 /** 由工作台提供当前连接与正式会话的目录。 */
 const props = withDefaults(
   defineProps<{
+    /** 当前目标的工具选择入口和服务器快捷引用，未确定接收者时省略。 */ mcpMenu?: McpMenu
+    /** 主对话未点名时只补全个人库中可由主 Bot 安排的平台技能。 */ platformOnly?: boolean
     /** 当前工作台的可见操作，只有已注册命令的操作参与斜杠补全。 */ actions?: readonly ConversationAction[]
     /** 用于首次补全的连接，群聊未选择单个成员时为空。 */ connection?: NativeCommandConnection
     /** 正式会话的完整命令目录，空数组清空建议，缺省时显示品牌目录。 */ commands?: readonly NativeCommand[]
@@ -72,13 +78,14 @@ interface Suggestion extends NativeCommand {
   /** 工作台操作有独立行为，原生命令和 Skill 省略。 */ action?: ConversationAction
   /** 与调用标识不同的可见名称。 */ displayName?: string
   /** 资源配置位置，普通命令省略。 */ origin?: ChatResourceOrigin
-  /** MCP 条目标识，Skill 和普通命令省略。 */ isMCP?: boolean
+  /** 平台服务器的可用性与本轮限制，普通命令和 Skill 省略。 */ server?: McpMenu['servers'][number]
 }
 
 /** 来源标签使用设置实际管理位置。 */
 const originLabels: Record<ChatResourceOrigin, string> = {
   [ChatResourceOrigin.CLI]: '来源 CLI',
   [ChatResourceOrigin.Platform]: '来源平台',
+  [ChatResourceOrigin.Builtin]: '系统内置',
   [ChatResourceOrigin.Project]: '来源项目'
 }
 
@@ -103,8 +110,8 @@ const open = computed(
   () =>
     props.active &&
     (token.value?.trigger === CliTrigger.Command
-      ? !!props.connection || !!props.actions?.length
-      : !!props.connection) &&
+      ? !!props.connection || !!props.actions?.length || !!props.mcpMenu
+      : props.platformOnly || !!props.connection) &&
     !props.disabled &&
     !composing.value &&
     token.value?.body === draft.value
@@ -140,13 +147,14 @@ const availableSkills = computed<Suggestion[]>(() => {
             hint: command.hint
           }
         }),
-        ...scoped.filter((entry) => entry.origin === ChatResourceOrigin.Platform)
+        ...scoped.filter(
+          (entry) =>
+            entry.origin === ChatResourceOrigin.Platform ||
+            entry.origin === ChatResourceOrigin.Builtin
+        )
       ]
     : scoped
-  return [
-    ...skills.map((skill) => ({ ...skill, origin: skill.origin ?? ChatResourceOrigin.CLI })),
-    ...(skillCatalog.value?.mcp ?? []).map((mcp) => ({ ...mcp, isMCP: true }))
-  ]
+  return skills.map((skill) => ({ ...skill, origin: skill.origin ?? ChatResourceOrigin.CLI }))
 })
 /** 只显示当前弹窗对应的等待状态。 */
 const loading = computed(() =>
@@ -159,6 +167,7 @@ const failure = computed(() =>
 /** 当前连接或工作目录的固定身份，用于丢弃过期结果。 */
 const scopeKey = computed(() =>
   JSON.stringify([
+    props.platformOnly,
     props.connection?.provider,
     props.connection?.connectionId,
     props.connection?.model,
@@ -187,7 +196,21 @@ const nativeOptions = computed<Suggestion[]>(() => {
 const workbenchOptions = computed<Suggestion[]>(() => {
   if (isSkill.value) return []
   const prefix = token.value?.prefix.toLowerCase() ?? ''
-  return (props.actions ?? []).flatMap((action) => {
+  const actions = [...(props.actions ?? [])]
+  const menu = props.mcpMenu
+  const field = token.value?.field
+  // 空目录不挤占已有键盘顺序，完整输入 /mcp 仍可查看配置引导。
+  if (menu && field && (menu.showInList || prefix === 'mcp'))
+    actions.push({
+      id: ConversationActionId.Mcp,
+      label: 'MCP',
+      description: menu.description,
+      shortcut: '/mcp',
+      commandMenu: true,
+      submenu: true,
+      select: () => menu.open(field)
+    })
+  return actions.flatMap((action) => {
     if (
       !action.commandMenu ||
       action.disabled ||
@@ -198,19 +221,44 @@ const workbenchOptions = computed<Suggestion[]>(() => {
     return [{ name: action.label, insert: action.shortcut ?? '', action }]
   })
 })
-/** 键盘遍历与渲染一致，先工作台，后原生命令。 */
-const options = computed(() => [...workbenchOptions.value, ...nativeOptions.value])
-/** 两类命令在同一滚动区分组；无连接时只提供工作台选项。 */
+/** 服务器可按名称或 mcp 前缀筛选，禁用项仍展示原因。 */
+const serverOptions = computed<Suggestion[]>(() => {
+  if (visibleTrigger.value !== CliTrigger.Command) return []
+  const prefix = token.value?.prefix.toLowerCase() ?? ''
+  return (props.mcpMenu?.servers ?? [])
+    .filter((server) => 'mcp'.startsWith(prefix) || server.name.toLowerCase().startsWith(prefix))
+    .map((server) => ({
+      name: server.name,
+      insert: server.insert,
+      server,
+      description: server.reason ?? server.conflict,
+      origin: ChatResourceOrigin.Platform
+    }))
+})
+/** 每次展开只更新一次本机快照，继续输入筛选时复用结果。 */
+watch(visibleTrigger, (trigger) => {
+  if (trigger === CliTrigger.Command) props.mcpMenu?.refresh()
+})
+/** 键盘遍历与渲染顺序相同，工作台和服务器优先于原生命令。 */
+const options = computed(() => [
+  ...workbenchOptions.value,
+  ...serverOptions.value,
+  ...nativeOptions.value
+])
+/** 各组在同一滚动区内按实际行数确定高亮位置。 */
 const sections = computed(() => [
   ...(workbenchOptions.value.length
     ? [{ label: '工作台命令', options: workbenchOptions.value, offset: 0 }]
+    : []),
+  ...(serverOptions.value.length
+    ? [{ label: 'MCP 服务器', options: serverOptions.value, offset: workbenchOptions.value.length }]
     : []),
   ...(nativeOptions.value.length
     ? [
         {
           label: isSkill.value ? '' : 'CLI 原生命令 · 当前连接',
           options: nativeOptions.value,
-          offset: workbenchOptions.value.length
+          offset: workbenchOptions.value.length + serverOptions.value.length
         }
       ]
     : [])
@@ -282,17 +330,34 @@ function finishComposition(event: CompositionEvent): void {
   track(event)
 }
 
-/** 每次打开 Skill 弹窗时读取当前连接及工作区的最新目录。
+/** 每次打开 Skill 弹窗时读取当前连接及工作区的最新目录，自动安排时仅查询平台发布目录。
  * @returns 目录查询结算后完成。
  */
 async function inspectSkills(): Promise<void> {
-  if (!props.connection) return
+  if (!props.connection && !props.platformOnly) return
   const controller = new AbortController()
   inspection = controller
   skillLoading.value = true
   try {
-    const skills = await readCLISkills(props.connection, props.skillScope, controller.signal)
-    if (!controller.signal.aborted) skillCatalog.value = skills
+    if (props.platformOnly) {
+      const items = await centerRead('', indexSchema, controller.signal)
+      if (controller.signal.aborted) return
+      skillCatalog.value = {
+        source: CliSkillSource.Local,
+        skills: items
+          .filter((item) => item.enabled && !item.pending && !item.invalid)
+          .map((item) => ({
+            name: item.slug,
+            insert: '$' + item.origin + ':' + item.slug,
+            origin: item.origin,
+            description: item.name
+          })),
+        mcp: []
+      }
+    } else if (props.connection) {
+      const skills = await readCLISkills(props.connection, props.skillScope, controller.signal)
+      if (!controller.signal.aborted) skillCatalog.value = skills
+    }
   } catch (error) {
     if (!controller.signal.aborted)
       skillFailure.value = error instanceof Error ? error.message : 'CLI Skill 读取失败'
@@ -310,7 +375,7 @@ async function inspectSkills(): Promise<void> {
  */
 async function choose(entry: Suggestion): Promise<void> {
   const current = token.value
-  if (!open.value || !current) return
+  if (!open.value || !current || entry.server?.reason || entry.server?.conflict) return
   if (entry.action) {
     dismiss()
     if (entry.action.id === ConversationActionId.Attachment) {
@@ -322,7 +387,7 @@ async function choose(entry: Suggestion): Promise<void> {
     return
   }
   const tail = draft.value.slice(current.end)
-  const appendSpace = !tail && (entry.hint || current.trigger === CliTrigger.Skill)
+  const appendSpace = !tail && (entry.hint || entry.server || current.trigger === CliTrigger.Skill)
   const prefix = entry.insert + (appendSpace ? ' ' : '')
   dismiss()
   draft.value = prefix + tail
@@ -407,7 +472,7 @@ onScopeDispose(cancelInspection)
       <div
         :id="listId"
         role="listbox"
-        :aria-label="isSkill ? 'CLI Skill' : 'CLI 命令'"
+        :aria-label="platformOnly ? '平台技能' : isSkill ? 'CLI Skill' : 'CLI 命令'"
         class="scrollbar-visible scrollbar-slim max-h-[min(18rem,45dvh)] scrollbar-gutter-stable overflow-y-auto overscroll-contain"
       >
         <div
@@ -431,6 +496,7 @@ onScopeDispose(cancelInspection)
             type="button"
             role="option"
             tabindex="-1"
+            :disabled="!!(command.server?.reason || command.server?.conflict)"
             :aria-selected="section.offset + index === highlighted"
             class="my-0.5 flex min-h-8 w-full min-w-0 items-center gap-2 rounded-md px-[7px] text-left text-[13px] hover:bg-hover aria-selected:bg-hover"
             :class="{ 'min-h-[30px]': !command.action && !isSkill }"
@@ -441,23 +507,23 @@ onScopeDispose(cancelInspection)
             <ConversationActionLabel v-if="command.action" :action="command.action" show-shortcut />
             <template v-else>
               <ConversationFileIcon
-                v-if="!isSkill"
+                v-if="!isSkill && !command.server"
                 name="action-terminal"
                 class="text-muted-foreground"
               />
               <span
                 :class="isSkill ? 'min-w-0 py-1' : 'flex min-w-0 flex-wrap items-baseline gap-x-2'"
               >
-                <span class="flex flex-wrap items-baseline gap-x-2">
-                  <span class="font-mono">{{
-                    command.isMCP
+                <span class="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                  <span class="break-all font-mono">{{
+                    command.server
                       ? command.name
                       : isSkill
                         ? '$' + (command.displayName || command.name)
                         : command.insert
                   }}</span>
                   <span v-if="command.origin" class="text-xs text-muted-foreground">
-                    {{ command.isMCP ? 'MCP · ' : '' }}{{ originLabels[command.origin] }}
+                    {{ command.server ? 'MCP · ' : '' }}{{ originLabels[command.origin] }}
                   </span>
                   <span v-if="command.hint" class="text-xs text-muted-foreground">{{
                     command.hint
@@ -467,6 +533,7 @@ onScopeDispose(cancelInspection)
                   command.description
                 }}</span>
               </span>
+              <McpStatusDot v-if="command.server" :reason="command.server.reason" />
             </template>
           </button>
         </div>
@@ -480,9 +547,14 @@ onScopeDispose(cancelInspection)
         role="status"
       >
         <template v-if="loading">{{
-          isSkill ? '正在读取 CLI Skill…' : '正在读取 CLI 命令…'
+          platformOnly
+            ? '正在读取平台技能…'
+            : isSkill
+              ? '正在读取 CLI Skill…'
+              : '正在读取 CLI 命令…'
         }}</template>
         <template v-else-if="failure">{{ failure }}</template>
+        <template v-else-if="platformOnly">没有匹配的可用平台技能</template>
         <template v-else-if="isSkill">
           {{
             skillCatalog?.source === CliSkillSource.Unavailable
@@ -501,7 +573,7 @@ onScopeDispose(cancelInspection)
         v-else-if="isSkill && skillCatalog?.source === CliSkillSource.Local"
         class="px-2 py-1 text-xs text-muted-foreground"
       >
-        本机可发现的 Skill
+        {{ platformOnly ? '由主 Bot 安排执行助手' : '本机可发现的 Skill' }}
       </p>
     </div>
   </div>

@@ -10,6 +10,9 @@ import (
 // profileID 是独立于名称的本机单例 UUID。
 const profileID = "cddd0711-1489-411a-8323-a18445006117"
 
+// defaultProfileName 是新工作台首次建立主对话时使用的显示名称。
+const defaultProfileName = "Bot"
+
 // Repository 管理主对话快照，不持有运行上下文。
 type Repository struct {
 	// db 是当前本机工作台的业务数据库。
@@ -24,11 +27,11 @@ func NewRepository(db *sql.DB) Repository { return Repository{db: db} }
 // initialize 建立默认名称。未启动的记录视为中断，可能已执行的记录等待核对。
 func (r Repository) initialize(ctx context.Context) error {
 	now := time.Now().UnixMilli()
-	_, err := r.db.ExecContext(ctx, `INSERT INTO main_bot_profiles(id,display_name,create_time,update_time) VALUES(?,'YQM Bot',?,?) ON CONFLICT(id) DO NOTHING`, profileID, now, now)
+	_, err := r.db.ExecContext(ctx, `INSERT INTO main_bot_profiles(id,display_name,create_time,update_time) VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING`, profileID, defaultProfileName, now, now)
 	if err != nil {
 		return err
 	}
-	_, err = r.db.ExecContext(ctx, `UPDATE main_bot_turns SET phase=CASE WHEN phase=? THEN ? ELSE ? END,update_time=? WHERE phase IN (?,?,?)`, Queued, Interrupted, Unknown, now, Queued, Running, Waiting)
+	_, err = r.db.ExecContext(ctx, `UPDATE main_bot_turns SET phase=CASE WHEN phase=? THEN ? ELSE ? END,update_time=? WHERE phase IN (?,?,?) AND NOT EXISTS(SELECT 1 FROM tasks WHERE tasks.id=main_bot_turns.id)`, Queued, Interrupted, Unknown, now, Queued, Running, Waiting)
 	return err
 }
 
@@ -134,6 +137,7 @@ func (r Repository) turns(ctx context.Context, before int64) ([]Turn, int64, err
 			return nil, 0, err
 		}
 		turn.ID, turn.Text, turn.At, turn.Phase = id, body, at, phase
+		turn.Reply = HistoricalReply(turn.Reply)
 		for index := range turn.Steps {
 			step := &turn.Steps[index]
 			if (phase == Unknown || phase == Interrupted) && (step.Phase == Running || step.Phase == Queued || step.Phase == Waiting) {

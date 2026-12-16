@@ -1,0 +1,9 @@
+{
+  "ID": "yqm-testing",
+  "Name": "AI 自动化测试",
+  "Version": "1.1.0",
+  "SkillID": "1bce7bb9-083d-49ef-8e17-fc34c2de2231",
+  "TemplateID": "a77b168b-929f-490b-9861-3cba39fd7f68",
+  "ServerID": "8df9727e-4721-458f-b326-f36350a811d4",
+  "Requires": "testing_project_get"
+}

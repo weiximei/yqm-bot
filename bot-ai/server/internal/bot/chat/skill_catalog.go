@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/mcpservers/policy"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/skills/contract"
 
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/ai"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/ai/adapter"
@@ -48,10 +50,17 @@ func (chat *ChatService) AISkills(ctx context.Context, provider bot.Provider, co
 			return catalog, err
 		}
 	}
+	if dir != "" && workspace == "" {
+		workspace = policy.Unregistered
+	}
 	if connectionID == "" {
 		connectionID = string(provider)
 	}
-	return chat.resources.AddSuggestions(ctx, catalog, connectionID, workspace)
+	t := contract.Target{Owner: scope.BotID, Connection: connectionID, Workspace: workspace, Conversation: scope.ConversationID, Agent: scope.BotID == ""}
+	if scope.OwnerID != "" && scope.OwnerID != scope.BotID {
+		t.Owner, t.Member = scope.OwnerID, scope.BotID
+	}
+	return chat.resources.AddSuggestions(ctx, catalog, t)
 }
 
 // resourceWorkspace 将已有登记的实际目录映射到 MCP 设置使用的工作空间身份。

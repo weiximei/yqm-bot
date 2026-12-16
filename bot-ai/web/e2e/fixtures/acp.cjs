@@ -1,7 +1,7 @@
 /** 使用 ACP v1 标准输入输出模拟文本适配器。专项用例仅访问隔离 Skill 和 MCP 夹具。 */
 const { appendFileSync, existsSync, readFileSync, writeFileSync } = require('node:fs')
 const { createInterface } = require('node:readline')
-const { execFileSync } = require('node:child_process')
+const { execFile, execFileSync } = require('node:child_process')
 const { basename, dirname, join } = require('node:path')
 
 /** 服务按品牌传入固定启动上下文，外部连接复用通用测试输出。 */
@@ -48,6 +48,8 @@ const options = [
     ]
   }
 ]
+// 仅当前工作台的目录变更用例移除测试型号。
+if (existsSync(process.env.YQM_E2E_ACP_EVENTS + '.remove-expression')) options[0].options.pop()
 // 单独覆盖未公布思考档位的连接，其他品牌仍使用真实目录回执。
 if (provider === 'antigravity' && existsSync(process.env.YQM_E2E_ACP_EVENTS + '.no-effort'))
   options.splice(1, 1)
@@ -269,6 +271,10 @@ function handle(line) {
     JSON.stringify({
       provider,
       method,
+      sampleAt:
+        method === 'session/prompt' && params.prompt[0].text.includes('轻量回执私有样本')
+          ? Date.now()
+          : undefined,
       cwd: method === 'session/new' ? params.cwd : undefined,
       processDirectory: method === 'session/new' ? process.cwd() : undefined,
       model,
@@ -303,7 +309,7 @@ function handle(line) {
         result: {
           protocolVersion: 1,
           agentCapabilities: {
-            mcpCapabilities: { http: true },
+            mcpCapabilities: { http: !existsSync(process.env.YQM_E2E_ACP_EVENTS + '.stdio-only') },
             promptCapabilities: { image: true },
             loadSession: nativeSessionMode === 'load',
             sessionCapabilities: {
@@ -367,6 +373,71 @@ function handle(line) {
     }
     case 'session/prompt': {
       const prompt = params.prompt[0].text
+      if (prompt.includes('你是工作台主 Bot') && prompt.includes('你会什么啊')) {
+        delta(JSON.stringify({ reply: '我可以帮你\n\n- 检查代码\n- 梳理需求', steps: [] }))
+        delta('\n\n> **Warning:** We are changing auto mode classifier billing.')
+        return write({ id, result: { stopReason: 'end_turn' } })
+      }
+      if (prompt.includes('你是工作台主 Bot') && prompt.includes('本轮使用平台技能 weekly')) {
+        const target = /([a-f0-9-]{36}) \| 周报助手 \| 撰写本周工作报告/.exec(prompt)
+        if (!target || prompt.includes('仅限选定接收者的说明V22'))
+          throw new Error('技能规划输入错误')
+        delta(JSON.stringify({ reply: '', steps: [{ targetId: target[1], task: '写周报' }] }))
+        return write({ id, result: { stopReason: 'end_turn' } })
+      }
+      if (prompt.includes('v22验收任务')) {
+        appendFileSync(
+          process.env.YQM_E2E_ACP_EVENTS + '.v22',
+          JSON.stringify({ provider, prompt }) + '\n'
+        )
+        delta('验收任务完成')
+        return write({ id, result: { stopReason: 'end_turn' } })
+      }
+      if (prompt.includes('只提炼长期偏好')) {
+        if (
+          !prompt.includes('整理验收') ||
+          prompt.includes('敏感样本') ||
+          options[0].currentValue !== 'fixture-pro'
+        ) {
+          throw new Error('提炼输入或型号错误')
+        }
+        delta(JSON.stringify([{ index: 0, kind: 'preference', statement: '验收项目优先使用中文' }]))
+        return write({
+          id,
+          result: {
+            stopReason: 'end_turn',
+            usage: { inputTokens: 17, outputTokens: 8, totalTokens: 25 }
+          }
+        })
+      }
+      if (prompt.includes('用途 ack，zh-CN')) {
+        if (prompt.includes('私有样本')) throw new Error('反馈不应收到原文')
+        delta(
+          JSON.stringify({
+            text: existsSync(process.env.YQM_E2E_ACP_EVENTS + '.invalid-expression')
+              ? '虚构进度 90% https://invalid.example'
+              : '收到，我先梳理一下。'
+          })
+        )
+        return write({
+          id,
+          result: {
+            stopReason: 'end_turn',
+            usage: { inputTokens: 5, outputTokens: 4, totalTokens: 9 }
+          }
+        })
+      }
+      if (prompt.includes('轻量回执私有样本')) {
+        setTimeout(() => {
+          delta(
+            prompt.includes('你是工作台主 Bot')
+              ? JSON.stringify({ reply: '正式任务完成', steps: [] })
+              : '正式任务完成'
+          )
+          write({ id, result: { stopReason: 'end_turn' } })
+        }, 1600)
+        return
+      }
       const messages = promptMessages(prompt)
       const input = messages.at(-1)?.content ?? prompt
       if (prompt.includes('你是当前群聊的负责人。')) {
@@ -489,10 +560,121 @@ function handle(line) {
         delta('已读取平台 Skill。')
         return write({ id, result: { stopReason: 'end_turn' } })
       }
+      if (input.includes('调用本机工具夹具')) {
+        const server = sessionMCP.find((entry) => input.includes(entry.name))
+        if (
+          server?.args?.[0] !== '--mcp-bridge' ||
+          server.env
+            .map((v) => v.name)
+            .sort()
+            .join() !== 'YQM_MCP_TOKEN,YQM_MCP_URL'
+        ) {
+          delta('代理参数错误。')
+          return write({ id, result: { stopReason: 'end_turn' } })
+        }
+        const bridge = execFile(
+          server.command,
+          server.args,
+          {
+            env: {
+              ...process.env,
+              ...Object.fromEntries(server.env.map(({ name, value }) => [name, value]))
+            },
+            timeout: 15000
+          },
+          (error, stdout) => {
+            delta(
+              error || !stdout
+                ? '代理调用失败。'
+                : (JSON.parse(stdout).result?.content?.[0]?.text ?? '工具调用失败。')
+            )
+            write({ id, result: { stopReason: 'end_turn' } })
+          }
+        )
+        bridge.stdin.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: { name: 'fixture_lookup', arguments: {} }
+          }) + '\n'
+        )
+        return
+      }
+      if (input.includes('内置验收夹具') && input.includes('testing_run_preview')) {
+        const target = /内置验收夹具 (\S+) (\S+) (\S+)/.exec(input)
+        const server = sessionMCP.find((entry) => entry.name.startsWith('platform_'))
+        if (!server?.url || !target) {
+          delta('未收到内置工具或范围。')
+          return write({ id, result: { stopReason: 'end_turn' } })
+        }
+        const [, projectId, environmentId, assetId] = target
+        /** 只从受管代理读取真实工具结果。缺少权限或返回结构不符时结束夹具。
+         * @param {string} name 工具原名。
+         * @param {object} args 当前工具的参数。
+         * @returns {Promise<unknown>} 脱敏的领域结果。
+         * @throws 代理拒绝或返回错误时中止本轮。
+         */
+        async function call(name, args) {
+          const response = await fetch(server.url, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...Object.fromEntries(server.headers.map(({ name, value }) => [name, value]))
+            },
+            body: JSON.stringify({
+              jsonrpc: '2.0',
+              id: 1,
+              method: 'tools/call',
+              params: { name, arguments: { projectId, ...args } }
+            })
+          })
+          const body = await response.json()
+          if (!body.result || body.result.isError) throw new Error(name)
+          return JSON.parse(body.result.content[0].text).data
+        }
+        /** 按项目核对任务、检索、申请草稿、读回修订并预览，结束时由外层结算 ACP。
+         * @returns {Promise<void>} 成功后回显草稿身份及提案。
+         * @throws 缺少真实项目、用例、生成作业或提案时拒绝继续。
+         */
+        async function runTesting() {
+          const project = await call('testing_project_get', {})
+          const assets = await call('testing_case_search', { query: '订单检查' })
+          if (!project.linkedTask || !assets.some((item) => item.id === assetId))
+            throw new Error('缺少已关联项目或用例')
+          const job = await call('testing_case_generate', { goal: '核对订单状态' })
+          for (let i = 0; i < 40; i++) {
+            const result = await call('testing_job_get', { jobId: job.jobId })
+            if (result.status === 'failed') throw new Error('生成失败')
+            if (result.status === 'saved') {
+              const asset = await call('testing_asset_get', {
+                assetId: result.asset.id,
+                revision: result.asset.revision
+              })
+              if (asset.hasCurrent) throw new Error('草稿意外生效')
+              const preview = await call('testing_run_preview', {
+                environmentId,
+                target: { kind: 'case', id: assetId }
+              })
+              delta('已回读草稿 ' + asset.id + '，提案 ' + preview.proposalId)
+              return
+            }
+            await new Promise((resolve) => setTimeout(resolve, 250))
+          }
+          throw new Error('等待超时')
+        }
+        runTesting()
+          .catch((error) => delta('内置代理异常 ' + error.message))
+          .finally(() => write({ id, result: { stopReason: 'end_turn' } }))
+        return
+      }
       if (input.includes('调用平台工具夹具')) {
         const server = sessionMCP.find((entry) => input.includes(entry.name))
         if (!server) {
-          delta('没有收到平台 MCP。')
+          if (prompt.includes('平台 MCP 已被调用。')) delta('发现未确认的原文。')
+          else if (prompt.includes('已核准的周汇总'))
+            delta('仅收到用户核准的汇总，没有收到平台 MCP。')
+          else delta('没有收到平台 MCP。')
           return write({ id, result: { stopReason: 'end_turn' } })
         }
         fetch(server.url, {
@@ -1012,6 +1194,29 @@ function handle(line) {
         pending = id
         return delta('正在处理独立任务。')
       }
+      if (input.startsWith('项目自动采纳验证')) {
+        if (!input.includes('仅自述')) {
+          for (const index of [1, 2]) {
+            const toolCallId = 'adoption-' + index
+            toolUpdate({
+              sessionUpdate: 'tool_call',
+              toolCallId,
+              title: 'npm run typecheck',
+              kind: 'execute',
+              status: 'in_progress'
+            })
+            const failed = input.includes('失败') && index === 2
+            toolUpdate({
+              sessionUpdate: 'tool_call_update',
+              toolCallId,
+              status: failed ? 'failed' : 'completed',
+              _meta: { terminal_exit: { terminal_id: toolCallId, exit_code: failed ? 1 : 0 } }
+            })
+          }
+        }
+        delta('我认为 npm run typecheck 已通过')
+        return write({ id, result: { stopReason: 'end_turn' } })
+      }
       if (input === '核对 CLI 原生日志与文件变更') {
         const signal = process.env.YQM_E2E_ACP_EVENTS + '.native-trace.' + provider
         const channel = provider === 'codex' ? 'terminal_output_delta' : 'terminal_output'
@@ -1170,6 +1375,13 @@ function handle(line) {
           delta('\n\n后台任务已完成。')
           write({ id, result: { stopReason: 'end_turn' } })
         }, 20).unref()
+        return
+      }
+      if (input === '先对比竞品，再写一段产品文案，帮我整理') {
+        setTimeout(() => {
+          delta('成员已交付')
+          write({ id, result: { stopReason: 'end_turn' } })
+        }, 1100)
         return
       }
       if (input === '先对比竞品，再写一段产品文案') {

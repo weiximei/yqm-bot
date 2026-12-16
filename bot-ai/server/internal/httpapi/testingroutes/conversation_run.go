@@ -24,6 +24,13 @@ func registerConversationRuns(mux *http.ServeMux, service *test.Service) {
 		value, err := service.ConversationRuns(r.Context(), test.SourceKind(r.PathValue("kind")), r.PathValue("session"))
 		respond(w, http.StatusOK, value, err)
 	})
+	mux.HandleFunc("POST "+path+"/{id}/revise", write(func(r *http.Request, in struct {
+		Token   string   `json:"token"`   // 用户所见的版本。
+		RuleIDs []string `json:"ruleIds"` // 仅允许缩小原有范围。
+		Reject  bool     `json:"reject"`  // 明确放弃。
+	}) (test.ProposalState, error) {
+		return service.ReviseProposal(r.Context(), test.SourceKind(r.PathValue("kind")), r.PathValue("session"), r.PathValue("id"), in.Token, in.RuleIDs, in.Reject)
+	}))
 	mux.HandleFunc("POST "+path+"/{id}/confirm", writeStatus(http.StatusAccepted, func(r *http.Request, value conversationRunInput) (*test.ConversationRunProgress, error) {
 		return service.ConfirmConversationRun(r.Context(), test.SourceKind(r.PathValue("kind")), r.PathValue("session"), r.PathValue("id"), value.Token, value.Parameters)
 	}))

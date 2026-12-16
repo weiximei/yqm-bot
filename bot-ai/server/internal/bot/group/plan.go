@@ -48,6 +48,8 @@ type Request struct {
 
 // Decision 保存通过校验后的协调结果。只有分工决策带成员步骤。
 type Decision struct {
+	// Coordinator 仅在真实负责人完成规划时记录其连接。
+	Coordinator conversation.FeedbackStart
 	// Phase 可为已答复、请补充目标或开始分工；失败由调用方呈现。
 	Phase conversation.GroupPhase
 	// Reply 是负责人对用户说的话，分工时可以为空。

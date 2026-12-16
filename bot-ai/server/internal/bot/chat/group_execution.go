@@ -12,6 +12,7 @@ import (
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/bot"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/bot/group"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/conversation"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/graph"
 )
 
 // groupWaitLimit 限制等待其他群轮次或本机模型席位的最长时间。
@@ -74,7 +75,7 @@ func (chat *ChatService) sendAutomaticGroup(requestCtx context.Context, botID st
 	}
 	runCtx, cancel := context.WithDeadline(ctx, snapshot.deadline)
 	defer cancel()
-	started := TurnEvent{Kind: ChatStarted, ConversationID: snapshot.conversation, UserText: snapshot.userText, FirstSequence: snapshot.firstSequence, RetryOf: snapshot.retryOf, Dispatch: cloneGroupDispatch(snapshot.dispatch), SourceID: snapshot.source.id, SourceSequence: snapshot.source.sequence}
+	started := TurnEvent{Kind: ChatStarted, ConversationID: snapshot.conversation, UserText: snapshot.userText, FirstSequence: snapshot.firstSequence, RetryOf: snapshot.retryOf, Dispatch: cloneGroupDispatch(snapshot.dispatch), Connection: decision.Coordinator, SourceID: snapshot.source.id, SourceSequence: snapshot.source.sequence}
 	for _, item := range snapshot.replies {
 		started.Replies = append(started.Replies, item.TurnReply)
 	}
@@ -122,7 +123,17 @@ func (chat *ChatService) runGroupSteps(ctx context.Context, botID, turnID string
 			return TurnFailed, err
 		}
 	}
+	// 群接力明确依赖前序成员交付，沿用父轮次已取得的执行额度。
+	plan, err := memberPlan(snapshot.replies, true)
+	if err != nil {
+		return TurnFailed, err
+	}
+	states := map[string]graph.State{}
 	for index, reply := range snapshot.replies {
+		ready, err := plan.Advance(states)
+		if err != nil || len(ready) != 1 || ready[0].ID != plan.Order[index].ID {
+			return TurnFailed, graph.ErrInvalid
+		}
 		state, err := chat.executeGroupStep(ctx, botID, turnID, snapshot, index, reply, results, emit)
 		if err != nil || state != TurnCompleted {
 			return state, err
@@ -132,6 +143,7 @@ func (chat *ChatService) runGroupSteps(ctx context.Context, botID, turnID string
 			return TurnFailed, err
 		}
 		results = append(results, group.Result{Member: reply.Speaker.Name, Result: output})
+		states[ready[0].ID] = graph.State{Phase: graph.Succeeded}
 		snapshot.dispatch.Steps[index].State = conversation.GroupStepComplete
 		if err := chat.publishGroup(ctx, turnID, snapshot.dispatch, emit); err != nil {
 			return TurnFailed, err
@@ -163,7 +175,7 @@ func (chat *ChatService) executeGroupStep(ctx context.Context, botID, turnID str
 		step.QueueCause = cause
 		return chat.publishGroup(ctx, turnID, snapshot.dispatch, emit)
 	}
-	budget, free := chat.budget.TryAcquire()
+	budget, free := chat.budget.AcquireTurn(ctx)
 	if !free {
 		if err := queued(conversation.GroupQueueCapacity); err != nil {
 			return TurnFailed, err
@@ -246,4 +258,19 @@ func cloneGroupDispatch(dispatch *conversation.GroupDispatch) *conversation.Grou
 	copy := *dispatch
 	copy.Steps = slices.Clone(dispatch.Steps)
 	return &copy
+}
+
+// memberPlan 以受理时成员顺序编译群分工。接力依赖前序交付，显式提及各自拥有独立出口。
+func memberPlan(replies []chatReply, relay bool) (*graph.Plan, error) {
+	spec := graph.Spec{Key: "group", SchemaVersion: 1, Version: 1, Outputs: map[string]string{}}
+	for index := range replies {
+		node := graph.Node{ID: fmt.Sprintf("member%d", index), Uses: "group.member@1"}
+		if relay && index > 0 {
+			node.After = []string{spec.Nodes[index-1].ID}
+		}
+		spec.Nodes = append(spec.Nodes, node)
+		spec.Outputs[node.ID] = node.ID + ".result"
+	}
+	return graph.Compile(spec, map[string]graph.Ports{"group.member@1": {Out: map[string]string{"result": "textRef"}}})
+
 }

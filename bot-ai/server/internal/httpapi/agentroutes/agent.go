@@ -13,12 +13,13 @@ import (
 	terminalhistory "git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/ai/terminal/history"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/conversation"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/httpapi/internal/transport"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/workbench/orchestration"
 )
 
 // Register 将 Agent 会话、草稿和流式任务接口装配到本机 mux。
 //
-//	agentroutes.Register(mux, agentService, streams)
-func Register(mux *http.ServeMux, service *agent.Service, streams *conversation.TurnStreams) {
+//	agentroutes.Register(mux, agentService, streams, engine)
+func Register(mux *http.ServeMux, service *agent.Service, streams *conversation.TurnStreams, engine *orchestration.Service) {
 	if service == nil {
 		return
 	}
@@ -193,20 +194,26 @@ func Register(mux *http.ServeMux, service *agent.Service, streams *conversation.
 			transport.WriteJSON(w, http.StatusOK, item)
 		}
 	})
-	mux.HandleFunc("POST /api/v1/agent/sessions/{id}/turns", func(w http.ResponseWriter, r *http.Request) {
+	sendTurn := func(w http.ResponseWriter, r *http.Request) {
 		var input agent.Input
 		if !transport.ReadJSONLimit(w, r, &input, agent.AttachmentRequestLimit) {
 			return
 		}
+		start := transport.FeedbackTime(r)
 		owner := r.PathValue("id")
 		key := conversation.StreamKey{Scope: conversation.StreamAgent, Owner: owner, ID: input.ID}
 		transport.WriteTurnStream(w, r, streams, key, func(ctx context.Context, emit func(conversation.TurnEvent) error) error {
-			return service.Send(ctx, owner, input, emit)
+			return engine.Native(conversation.WithFeedback(ctx, start), key, func(execution context.Context, deliver func(conversation.TurnEvent) error) error {
+				return service.Send(execution, owner, input, deliver)
+			}, emit)
 		}, transport.FinishError)
-	})
+	}
+	mux.HandleFunc("POST /api/v1/agent/sessions/{id}/turns", sendTurn)
+	mux.HandleFunc("POST /api/v2/agent/sessions/{id}/turns", sendTurn)
 	mux.HandleFunc("POST /api/v1/agent/sessions/{id}/turns/{reply}/native", transport.ControlNative(service.Control))
 	mux.HandleFunc("POST /api/v1/agent/turns/{id}/stop", func(w http.ResponseWriter, r *http.Request) {
 		if transport.ReadJSON(w, r, &struct{}{}) && transport.FinishError(w, service.Stop(r.PathValue("id"))) {
+			engine.WithdrawFeedback(r.PathValue("id"))
 			w.WriteHeader(http.StatusAccepted)
 		}
 	})

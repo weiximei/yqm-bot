@@ -11,6 +11,7 @@ import { X } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
+import GroupAcceptance from './GroupAcceptance.vue'
 import { Textarea } from '@/components/ui/textarea'
 import { testing } from '@/services/testing'
 import {
@@ -24,6 +25,11 @@ import {
 
 /** 共享组件的定位上下文，切换时父组件用稳定会话 ID 作为 key。 */
 const props = defineProps<{
+  /** 群聊入口才提供群 ID。 */ groupId?: string
+  /** 群内可指派成员。 */ members?: readonly {
+    /** 成员身份。 */ id: string
+    /** 公开名称。 */ name: string
+  }[]
   /** 来源类型。 */ kind: TestSource
   /** 终端连接是否有可识别的结构化历史。 */ terminalStructured?: boolean
   /** 持久化后的会话身份。 */ sessionId: string
@@ -259,6 +265,15 @@ function submit(): Promise<void> {
       <Button size="xs" variant="outline" @click="refresh(undefined, true)">重试</Button>
     </p>
     <template v-if="task">
+      <GroupAcceptance
+        v-if="groupId && members"
+        :key="task.id"
+        :group-id="groupId"
+        :session-id="sessionId"
+        :task="task"
+        :members="members"
+        @open="emit('task', task)"
+      />
       <article class="panel-card">
         <h3>{{ task.name }}</h3>
         <p class="caption">{{ taskProject?.name }} · {{ taskEnvironment?.name }}</p>

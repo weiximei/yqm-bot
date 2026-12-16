@@ -47,6 +47,8 @@ type AssetYAMLEdit struct {
 
 // yamlDefinition 是两类源文件共用的字段。可选指针区分用例步骤与编排成员。
 type yamlDefinition struct {
+	ID           string     `yaml:"id,omitempty"`           // V2 稳定身份。
+	Kind         AssetKind  `yaml:"kind,omitempty"`         // V2 文件类型。
 	Name         string     `yaml:"name"`                   // 资产名称。
 	Goal         string     `yaml:"goal,omitempty"`         // 业务目标或预期。
 	Module       string     `yaml:"module,omitempty"`       // 所属业务模块。
@@ -127,12 +129,18 @@ func (s *Service) SaveAssetYAML(ctx context.Context, update Asset, activate, pub
 func renderAssetYAML(kind AssetKind, text string, draft Definition, order []int) (string, error) {
 	draft = normalizeDefinition(draft)
 	value := yamlDefinition{Name: draft.Name, Goal: draft.Goal, Module: draft.Module, Dependencies: draft.Dependencies, StepDelayMS: draft.StepDelayMS}
+	version := assetyaml.Version
+	if draft.SourceID != "" {
+		version = assetyaml.Structured
+		value.ID = draft.SourceID
+		value.Kind = kind
+	}
 	if kind == Flow {
 		value.Members = &draft.Members
-		return assetyaml.Merge(text, value, "members", order)
+		return assetyaml.MergeVersion(text, value, "members", order, version)
 	}
 	value.Steps = &draft.Steps
-	return assetyaml.Merge(text, value, "steps", order)
+	return assetyaml.MergeVersion(text, value, "steps", order, version)
 }
 
 // parseAssetYAML 复用既有业务校验，将两类源文件转成编辑器和运行计划使用的定义。
@@ -141,7 +149,14 @@ func parseAssetYAML(kind AssetKind, text string) (Definition, error) {
 	if err != nil {
 		return Definition{}, invalid(err.Error())
 	}
-	draft := Definition{Name: strings.TrimSpace(value.Name), Goal: value.Goal, Module: value.Module, Dependencies: value.Dependencies, StepDelayMS: value.StepDelayMS}
+	version, err := assetyaml.Schema(text)
+	if err != nil {
+		return Definition{}, invalid(err.Error())
+	}
+	if version == assetyaml.Structured && (value.Kind != kind || !identifier.MatchString(value.ID)) || version == assetyaml.Version && (value.Kind != "" || value.ID != "") {
+		return Definition{}, invalid("请核对 YAML 版本、kind 和 id")
+	}
+	draft := Definition{SourceID: value.ID, Name: strings.TrimSpace(value.Name), Goal: value.Goal, Module: value.Module, Dependencies: value.Dependencies, StepDelayMS: value.StepDelayMS}
 	if kind == Flow {
 		if value.Steps != nil {
 			return Definition{}, invalid("测试编排在 members 中引用用例")
@@ -191,6 +206,10 @@ func (s *Service) readAssetSource(directory string, asset Asset) (AssetYAMLSourc
 			return AssetYAMLSource{}, false, err
 		}
 	}
+	if asset.YAMLSource != "" {
+		// 曾有源文件被外部删除，旧指纹不能在无提示的情况下重新创建。
+		return AssetYAMLSource{Text: text, Fingerprint: sourceFingerprint("missing:" + text), Revision: asset.Revision, Changed: true}, false, nil
+	}
 	return AssetYAMLSource{Text: text, Fingerprint: sourceFingerprint(text), Revision: asset.Revision}, false, nil
 }
 
@@ -211,16 +230,15 @@ func sourceFingerprint(text string) string {
 	return hex.EncodeToString(hash[:])
 }
 
-// stageAssetSource 校验并原子替换源文件，返回 SQLite 事务失败时的恢复操作。
-// 调用方持有领域写入锁，写入前另行核对磁盘状态变化。
-func (s *Service) stageAssetSource(directory string, previous Asset, asset *Asset, edit *AssetYAMLEdit) (func(), error) {
+// prepareSource 只在内存合并草稿。单文件和多文件事务均按同一原文指纹比较。
+func (s *Service) prepareSource(directory string, previous Asset, asset *Asset, edit *AssetYAMLEdit) (sourceChange, error) {
 	source, exists, err := s.readAssetSource(directory, previous)
 	if err != nil {
-		return nil, err
+		return sourceChange{}, err
 	}
 	if edit != nil && edit.Fingerprint != "" && edit.Fingerprint != source.Fingerprint ||
 		source.Changed && (edit == nil || edit.Fingerprint == "") {
-		return nil, fmt.Errorf("YAML 文件已在外部修改，请重新读取 YAML 后保存: %w", ErrConflict)
+		return sourceChange{}, fmt.Errorf("YAML 文件已在外部修改，请重新读取 YAML 后保存: %w", ErrConflict)
 	}
 	text := source.Text
 	var order []int
@@ -232,32 +250,46 @@ func (s *Service) stageAssetSource(directory string, previous Asset, asset *Asse
 	}
 	merged, err := PreviewAssetYAML(AssetYAMLForm{Kind: asset.Kind, Text: text, Draft: &asset.Draft, StepOrder: order})
 	if err != nil {
-		return nil, err
+		return sourceChange{}, err
 	}
 	merged.Draft.DataSources = retainDraftData(asset.Draft, merged.Draft)
 	asset.YAMLSource, asset.Draft = merged.Text, merged.Draft
-	if exists && merged.Text == source.Text {
+	before := source.Text
+	if !exists {
+		before = ""
+	}
+	return sourceChange{Path: assetSourcePath(*asset), Before: before, After: merged.Text, Exists: exists}, nil
+}
+
+// stageAssetSource 校验并原子替换源文件，返回 SQLite 事务失败时的恢复操作。
+// 调用方持有领域写入锁，写入前另行核对磁盘状态变化。
+func (s *Service) stageAssetSource(directory string, previous Asset, asset *Asset, edit *AssetYAMLEdit) (func(), error) {
+	change, err := s.prepareSource(directory, previous, asset, edit)
+	if err != nil {
+		return nil, err
+	}
+	path, exists := change.Path, change.Exists
+	if exists && change.After == change.Before {
 		return func() {}, nil
 	}
-	path := assetSourcePath(*asset)
 	current, currentExists, err := s.readAssetSource(directory, previous)
 	if err != nil {
 		return nil, err
 	}
-	if currentExists != exists || current.Fingerprint != source.Fingerprint {
-		return nil, fmt.Errorf("YAML 文件刚刚被外部修改，请重新读取: %w", ErrConflict)
+	if currentExists != exists || exists && current.Text != change.Before {
+		return nil, fmt.Errorf("文件已变化: %w", ErrConflict)
 	}
-	if err := s.files.SaveProjectFile(directory, path, []byte(merged.Text)); err != nil {
+	if err := s.files.SaveProjectFile(directory, path, []byte(change.After)); err != nil {
 		return nil, err
 	}
 	return func() {
 		// 仅回滚仍是本次刚写的文件，保留外部编辑器随后写入的内容。
 		current, err := s.files.ReadProjectFile(directory, path, assetyaml.MaxBytes)
-		if err != nil || string(current) != merged.Text {
+		if err != nil || string(current) != change.After {
 			return
 		}
 		if exists {
-			err = s.files.SaveProjectFile(directory, path, []byte(source.Text))
+			err = s.files.SaveProjectFile(directory, path, []byte(change.Before))
 		} else {
 			err = s.files.RemoveProjectFile(directory, path)
 		}

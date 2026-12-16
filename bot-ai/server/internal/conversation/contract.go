@@ -54,6 +54,10 @@ const (
 
 // TurnEvent 是同一个 POST 流中有序传送的事件。
 type TurnEvent struct {
+	// Connection 仅用于编排层核对本轮实际连接，不向浏览器暴露。
+	Connection FeedbackStart `json:"-"`
+	// Feedback 仅用于支持异步反馈的受理首帧。
+	Feedback *PendingFeedback `json:"feedback,omitempty"`
 	// Kind 是事件类型。
 	Kind TurnEventKind `json:"kind"`
 	// Native 仅用于原生问答和追加控制。
@@ -62,6 +66,8 @@ type TurnEvent struct {
 	ConversationID string `json:"conversationId,omitempty"`
 	// ConversationTitle 是 Agent 开始事件确认的会话标题，Bot 流省略。
 	ConversationTitle string `json:"conversationTitle,omitempty"`
+	// Acknowledgement 是受理事务已保存的简短反馈，只随 started 发送。
+	Acknowledgement string `json:"acknowledgement,omitempty"`
 	// UserText 是原用户正文，群聊包含 @ 名称或 @全员，重试时沿用已存正文。
 	UserText string `json:"userText,omitempty"`
 	// FirstSequence 是本次新增的首条记录位置，用于并行回复时维持对话顺序。

@@ -65,6 +65,13 @@ func registerAIProfiles(mux *http.ServeMux, chat *botchat.ChatService) {
 		if !transport.RequireToolOrigin(w, r) || !transport.ReadJSON(w, r, &input) {
 			return
 		}
+		if input.AllModels && input.Model == "" {
+			view, err := chat.Feedback().Catalog(r.Context(), aiprofile.Selection{ID: r.PathValue("id")}, r.URL.Query().Get("refresh") == "1")
+			if transport.FinishError(w, err) {
+				transport.WriteJSON(w, 200, view)
+			}
+			return
+		}
 		view, err := chat.AIProfileCatalog(r.Context(), r.PathValue("id"), input.Model, input.AllModels)
 		if transport.FinishError(w, err) {
 			transport.WriteJSON(w, http.StatusOK, view)

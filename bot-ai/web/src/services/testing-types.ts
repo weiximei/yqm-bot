@@ -164,6 +164,7 @@ export interface TestMaterialDirectory {
 
 /** 固定白名单中的一项浏览器操作。 */
 export interface TestStep {
+  /** V2 稳定身份，旧格式留空。 */ id?: string
   /** 用户可读的步骤名称。 */ name: string
   /** 准备、验证或收尾。 */ phase: TestPhase
   /** 有限浏览器动作。 */ action: TestAction
@@ -209,6 +210,7 @@ export type TestNestedStep = Omit<TestStep, 'phase'> & {
 
 /** 编排环节或回归套件内的版本引用。 */
 export interface TestMember {
+  /** V2 稳定身份，旧格式留空。 */ memberId?: string
   /** 同项目资产 ID。 */ id: string
   /** 历史版本号，0 跟随当前定义。 */ version: number
   /** 输入值或已有输出引用。 */ bindings: Record<string, string>
@@ -277,6 +279,7 @@ export interface TestDraftDataSource {
 
 /** 可以试跑和版本化的测试内容。 */
 export interface TestDefinition {
+  /** V2 稳定身份，旧格式留空。 */ sourceId?: string
   /** 资产名称。 */ name: string
   /** 业务目标和预期，可空。 */ goal: string
   /** 受影响的业务模块。 */ module: string
@@ -474,6 +477,9 @@ export interface TestAcceptance {
 
 /** 人员已核对的规则与用例断言绑定，仅对指定版本生效。 */
 export interface TestRuleVerification {
+  /** 编排内的成员身份。 */ memberId?: string
+  /** 绑定时核对的计划摘要。 */ digest?: string
+  /** 服务端核对的稳定断言身份。 */ assertions?: string[]
   /** 同项目用例。 */ assetId: string
   /** 正式版本，草稿为零。 */ version: number
   /** 已审核的草稿修订，正式版本为零。 */ revision: number
@@ -483,6 +489,8 @@ export interface TestRuleVerification {
 
 /** 任务验收中的规则、覆盖用例和本轮所需输入名称。 */
 export interface TestAcceptanceItem extends TestAcceptance {
+  /** 有效部署下的最近结果，空为待测。 */ outcome?: TestOutcome
+  /** 对应报告号。 */ lastRun?: string
   /** 覆盖用例名称，尚未关联时为空。 */ name: string
   /** 已保存的正式版本，草稿为 0。 */ version: number
   /** 待运行草稿的当前修订号，正式版本为 0。 */ revision: number
@@ -503,6 +511,7 @@ export interface TestDraftPage {
 
 /** 本地 Go 服务从任务规则、用例和环境计算出的待确认运行快照。 */
 export interface TestTaskAcceptance {
+  /** 逐条合并，不受局部补测范围影响。 */ summary?: EvidenceSummary
   /** 冻结范围校验令牌。 */ token: string
   /** 当前需求版本。 */ revision: number
   /** 当前任务选择的环境。 */ environment: TestEnvironment
@@ -510,7 +519,21 @@ export interface TestTaskAcceptance {
 }
 
 /** 原消息下的测试提案。受理后按同一身份返回运行报告。 */
+export enum TestProposalState {
+  /** 需要用户提交。 */ Waiting = 'awaiting_confirmation',
+  /** 已受理，读取报告。 */ Accepted = 'accepted',
+  /** 已失效，需刷新。 */ Expired = 'expired',
+  /** 用户放弃。 */ Rejected = 'rejected'
+}
+/** 消息下的受控测试提案，旧短句没有系统包状态。 */
 export interface TestConversationRun {
+  /** 当前仍关联任务的最新验收计数，不改动历史报告。 */ summary?: EvidenceSummary
+  /** 仅系统工具预览使用。 */ state?: TestProposalState
+  /** 实际测试项目。 */ projectName?: string
+  /** 允许缩小规则范围。 */ selectable?: boolean
+  /** 本轮公开操作和收尾摘要。 */ effects?: string[]
+  /** 旧预览默认桌面。 */ viewport?: TestViewport
+  /** 复测来源。 */ previous?: string
   /** Go 保存的提案标识。 */ id: string
   /** 原用户消息的稳定标识。 */ messageId: string
   /** 受限模型仍在判定时为 true。 */ checking: boolean
@@ -522,6 +545,7 @@ export interface TestConversationRun {
 
 /** 会话内的公开运行报告，不含参数、现场值和证据。 */
 export interface TestConversationRunProgress {
+  /** 需要在工作台现场填写。 */ waiting?: boolean
   /** 完整报告运行号。 */ id: string
   /** 同一运行的工作台报告相对路径。 */ reportPath: string
   /** 已确认的运行状态。 */ status: TestOutcome
@@ -846,4 +870,102 @@ export interface TestLiveView {
   /** 画面更新或清空后的序号。 */ frameVersion: number
   /** 自上次查询以来的画面，可为空。 */ frame?: TestLiveFrame
   /** 当前待输入步骤，可为空。 */ manual?: TestManualPrompt
+}
+
+/** 项目内独立元素文件，草稿和生效原文分开。 */
+export interface ElementSource {
+  /** 页面 ID，不含扩展名。 */ id: string
+  /** 所属项目。 */ projectId: string
+  /** 当前编辑原文。 */ text: string
+  /** 生效原文，尚未发布时为空。 */ current: string
+  /** 已读取的磁盘指纹。 */ fingerprint: string
+  /** 已保存修订，首次为零。 */ revision: number
+  /** 磁盘是否存在外部修改。 */ changed: boolean
+  /** 直接或间接影响的资产。 */ references: string[]
+  /** 重扫建议和冲突。 */ comparison?: string[]
+  /** 上次扫描基线。 */ observed?: string
+}
+
+/** 同一环境和部署下的有效规则统计。 */
+export interface EvidenceSummary {
+  /** 当前总数。 */ total: number
+  /** 已绑定有效断言。 */ covered: number
+  /** 可执行数。 */ ready: number
+  /** 有证据通过数。 */ passed: number
+  /** 上轮不在范围内。 */ excluded: number
+}
+/** 服务端按实际执行顺序返回的可选成员断言。 */
+export interface FlowAssertion {
+  /** 稳定成员身份。 */ memberId: string
+  /** 用例名称。 */ memberName: string
+  /** V2 步骤身份。 */ assertionId: string
+  /** 断言名称。 */ name: string
+  /** 实际下标。 */ index: number
+  /** 本次核对依据。 */ digest: string
+}
+
+/** 可移植 YAML 的预检或确认结果，不含本机权限。 */
+export interface DefinitionPreview {
+  /** 交换原文。 */ text: string
+  /** 目标和原文的校验摘要，导出时为空。 */ token: string
+  /** 已校验的各相对路径。 */ paths: string[]
+  /** 写入成功时为真。 */ imported: boolean
+}
+
+/** 主 Bot 群验收状态，准备和验收分开结算。 */
+export enum HandoffPhase {
+  /** 尚未发起。 */ Idle = 'idle',
+  /** 等待两个主任务。 */ Preparing = 'preparing',
+  /** 等待用户确认。 */ Ready = 'ready',
+  /** 等待真实报告。 */ Running = 'running',
+  /** 等待缺陷分享。 */ Defect = 'defect',
+  /** 等待修复交付。 */ Repairing = 'repairing',
+  /** 全部验收通过。 */ Passed = 'passed',
+  /** 需要人工处理。 */ Blocked = 'blocked',
+  /** 正在核对停止。 */ Stopping = 'stopping',
+  /** 不再派发。 */ Stopped = 'stopped'
+}
+/** 仅工作台可以提交的交接操作。 */
+export enum HandoffAction {
+  /** 读取当前状态。 */ Read = 'read',
+  /** 确认分享需求。 */ Begin = 'begin',
+  /** 确认单次运行。 */ Confirm = 'confirm',
+  /** 批准本次修复。 */ Repair = 'repair',
+  /** 停止或拒绝。 */ Stop = 'stop'
+}
+/** 绑定当前群、原会话及测试任务的指令。 */
+export interface HandoffCommand {
+  /** 本次操作。 */ action: HandoffAction
+  /** 群身份。 */ groupId: string
+  /** 会话身份。 */ conversationId: string
+  /** 已关联任务。 */ testTaskId: string
+  /** 当前协作修订号。 */ revision: number
+  /** 开发成员。 */ developerId?: string
+  /** 测试成员。 */ testerId?: string
+  /** 明确分享的内容。 */ brief?: string
+  /** 自动分享授权。 */ auto?: boolean
+  /** 1 至 2 次。 */ limit?: number
+  /** 1 至 30 分钟。 */ minutes?: number
+  /** 当前验收预览。 */ token?: string
+  /** 非敏感运行输入。 */ parameters?: Record<string, string>
+}
+/** 仅展示当前协作引用，运行证据在原报告内读取。 */
+export interface HandoffRecord {
+  /** 仅供本机用户核对，不随成员任务发送。 */ detail?: string
+  /** 正在提交主对话摘要。 */ receiptPending?: boolean
+  /** 当前阶段。 */ phase: HandoffPhase
+  /** 服务端截止时间，ISO 8601，仅在协作期间展示。 */ deadline: string
+  /** 已批准的修复总次数。 */ limit: number
+  /** 本次是否已批准自动分享失败位置。 */ auto: boolean
+  /** 乐观锁。 */ revision: number
+  /** 等待或终止原因。 */ note: string
+  /** 可分享内容。 */ share: string
+  /** 任务版本。 */ requirementRevision: number
+  /** 上次部署。 */ deploymentVersion: string
+  /** 当前运行。 */ testRunId: string
+  /** 经核对的原消息身份和接收人。 */ jobs: {
+    /** 主 Bot 任务号。 */ taskId: string
+    /** 群成员。 */ memberId: string
+    /** Graph 运行号，尚未领取时为空。 */ graphRunId: string
+  }[]
 }

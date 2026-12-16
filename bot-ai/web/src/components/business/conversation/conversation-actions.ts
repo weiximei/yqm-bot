@@ -7,12 +7,31 @@
 /** 当前工作台已实现的对话操作。 */
 export enum ConversationActionId {
   /** 进入附件面板。 */ Attachment = 'attachment',
+  /** 查看当前接收者的 MCP 服务器和本轮工具。 */ Mcp = 'mcp',
   /** 从当前项目新建独立检出。 */ Worktree = 'worktree',
   /** 切换到已登记的独立检出。 */ ExistingWorktree = 'existing-worktree',
   /** 把焦点交还当前独立任务的正文。 */ ContinueWorktree = 'continue-worktree',
   /** 要求当前 Bot 处理到结果确认。 */ FinishTask = 'finish-task',
   /** 打开独立助手的指令设置。 */ Teach = 'teach',
   /** 保存当前 Agent 的正文草稿。 */ SaveDraft = 'save-draft'
+}
+
+/** 由当前工具选择器提供的斜杠菜单数据，页面只传递同一会话的实例。 */
+export interface McpMenu {
+  /** 有配置、依赖缺口或读取失败时展示入口，空目录仍可直接输入 /mcp。 */ showInList: boolean
+  /** 本轮工具数或读取状态。 */ description: string
+  /** 单一接收者可点名的服务器，主任务派发或多人场景只提供工具面板。 */
+  servers: readonly {
+    /** 公开名称。 */ name: string
+    /** 使用平台稳定标识的引用。 */ insert: string
+    /** 最近检查或当前授权不可用的说明。 */ reason?: string
+    /** 已有本轮选择与该引用冲突时提示调整。 */ conflict?: string
+  }[]
+  /** 重新读取本机已有检查和权限快照，不主动连接上游。 */ refresh: () => void
+  /** 打开本轮选择器，按 Esc 后回到当前文本域。
+   * @param field 输入命令的文本域，用于浮层定位。
+   */
+  open: (field: HTMLTextAreaElement) => void
 }
 
 /** 正文中的触发片段，位置按 UTF-16 计算。 */

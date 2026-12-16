@@ -61,6 +61,12 @@ func registerRequirementChat(mux *http.ServeMux, s *test.Service) {
 		return s.GenerateRequirementChat(r.Context(), r.PathValue("project"), r.PathValue("chat"), v.Selection, v.ModelSelection)
 	}))
 	mux.HandleFunc("PUT "+session+"/task", write(func(r *http.Request, v requirementChatLink) (chat.Session, error) {
+		if v.Name != "" || v.EnvironmentID != "" {
+			if v.TaskID != "" {
+				return chat.Session{}, test.ErrInput
+			}
+			return s.CreateChatTask(r.Context(), r.PathValue("project"), r.PathValue("chat"), v.Name, v.EnvironmentID)
+		}
 		return s.LinkRequirementChat(r.Context(), r.PathValue("project"), r.PathValue("chat"), v.TaskID)
 	}))
 	mux.HandleFunc("POST "+session+"/points/{point}/apply", write(func(r *http.Request, v requirementChatRevision) (chat.Session, error) {
@@ -79,7 +85,9 @@ type requirementChatGeneration struct {
 
 // requirementChatLink 固定会话要接入的同项目开发任务。
 type requirementChatLink struct {
-	TaskID string `json:"taskId"` // 持久开发任务 ID。
+	Name          string `json:"name"`          // 新任务名称。
+	EnvironmentID string `json:"environmentId"` // 已登记的目标环境。
+	TaskID        string `json:"taskId"`        // 持久开发任务 ID。
 }
 
 // requirementChatRevision 防止复核期间用例或规则更新后沿用旧确认。

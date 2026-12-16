@@ -31,7 +31,7 @@ const emit = defineEmits<{ /** 提交当前名称。 */ save: [] }>()
         <DialogDescription>修改主对话在列表和标题中的名称。</DialogDescription>
       </DialogHeader>
       <form class="grid gap-4" @submit.prevent="emit('save')">
-        <Input v-model="name" aria-label="主 Bot 名称" :maxlength="40" :disabled="busy" />
+        <Input v-model="name" aria-label="Bot 名称" :maxlength="40" :disabled="busy" />
         <p v-if="error" role="alert" class="text-sm text-danger">{{ error }}</p>
         <div class="flex justify-end gap-2">
           <Button type="button" variant="outline" :disabled="busy" @click="open = false"

@@ -8,6 +8,8 @@ import (
 	"log"
 	"mime"
 	"net/http"
+	"strings"
+	"time"
 
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/ai"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/conversation"
@@ -121,4 +123,12 @@ func RequireToolOrigin(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	return true
+}
+
+// FeedbackTime 仅为 v2 新请求记录完整输入接收时间，不影响指纹和订阅重放。
+func FeedbackTime(r *http.Request) time.Time {
+	if strings.HasPrefix(r.URL.Path, "/api/v2/") && r.Header.Get("X-YQM-Feedback") == "async-v1" {
+		return time.Now()
+	}
+	return time.Time{}
 }

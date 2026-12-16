@@ -5,13 +5,20 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/google/uuid"
+
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/bot/mainbot"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/conversation"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/dialogue"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/httpapi/internal/transport"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/task"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/workbench/orchestration"
 )
 
 // RegisterMainBot 装配本机主对话读写与后台任务操作。
-func RegisterMainBot(mux *http.ServeMux, service *mainbot.Service) {
+//
+// botroutes.RegisterMainBot(mux, mainBot, engine)
+func RegisterMainBot(mux *http.ServeMux, service *mainbot.Service, engine *orchestration.Service) {
 	if service == nil {
 		return
 	}
@@ -66,7 +73,16 @@ func RegisterMainBot(mux *http.ServeMux, service *mainbot.Service) {
 		if !transport.ReadJSON(w, r, &input) {
 			return
 		}
-		if finishMainBot(w, service.Submit(r.Context(), input)) {
+		if engine == nil || input.TargetID == "" && (input.NewConversation || input.ConversationID != "") {
+			finishMainBot(w, mainbot.ErrInput)
+			return
+		}
+		req := task.Request{ID: input.ID, Text: input.Text, Model: input.Model}
+		if input.TargetID != "" {
+			req.Target = &task.Target{Kind: task.Bot, Owner: input.TargetID, Conversation: input.ConversationID, New: input.NewConversation}
+		}
+		_, err := engine.Submit(r.Context(), dialogue.Main, req)
+		if finishMainBot(w, err) {
 			transport.WriteJSON(w, http.StatusAccepted, struct {
 				ID string `json:"messageId"`
 			}{input.ID})
@@ -76,7 +92,18 @@ func RegisterMainBot(mux *http.ServeMux, service *mainbot.Service) {
 		if !transport.ReadJSON(w, r, &struct{}{}) {
 			return
 		}
-		if finishMainBot(w, service.Stop(r.PathValue("id"))) {
+		if engine == nil {
+			finishMainBot(w, mainbot.ErrInput)
+			return
+		}
+		record, err := engine.Repo.Read(r.Context(), r.PathValue("id"))
+		if err == nil && record.Scope != dialogue.Main {
+			err = dialogue.ErrMissing
+		}
+		if err == nil {
+			_, err = engine.Action(r.Context(), record.ID, task.Command{ID: uuid.NewString(), RunID: record.RunID, Version: record.Version, Action: task.Stop})
+		}
+		if finishMainBot(w, err) {
 			transport.WriteJSON(w, http.StatusAccepted, struct{}{})
 		}
 	})
@@ -87,7 +114,9 @@ func finishMainBot(w http.ResponseWriter, err error) bool {
 	switch {
 	case errors.Is(err, mainbot.ErrInput):
 		transport.WriteError(w, http.StatusBadRequest, err.Error())
-	case errors.Is(err, mainbot.ErrConflict), errors.Is(err, conversation.ErrBusy):
+	case errors.Is(err, dialogue.ErrMissing):
+		transport.WriteError(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, task.ErrConflict), errors.Is(err, mainbot.ErrConflict), errors.Is(err, conversation.ErrBusy):
 		transport.WriteError(w, http.StatusConflict, err.Error())
 	default:
 		return finishBotError(w, err)

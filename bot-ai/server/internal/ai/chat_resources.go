@@ -24,6 +24,8 @@ type ChatResourceOrigin string
 const (
 	// ChatOriginCLI 是 CLI 的用户配置、插件或内置目录。
 	ChatOriginCLI ChatResourceOrigin = "cli"
+	// ChatOriginBuiltin 为内置技能。
+	ChatOriginBuiltin ChatResourceOrigin = "builtin"
 	// ChatOriginPlatform 是工作台设置维护的资源。
 	ChatOriginPlatform ChatResourceOrigin = "platform"
 	// ChatOriginProject 是当前已登记项目内发现的资源。
@@ -32,6 +34,12 @@ const (
 
 // ChatMCP 是 Go 解析后交给本机 ACP 的连接快照。凭据只用于启动请求。
 type ChatMCP struct {
+	// Managed 表示地址仅指向当轮本机代理，允许使用受管桥接。
+	Managed bool
+	// Offered 在交付 ACP 时登记公开信息。
+	Offered func() error
+	// Succeeded 在上游成功且流水已提交后返回真，不用模型正文推断。
+	Succeeded func() bool
 	// Name 是提供给适配器的稳定服务器标识。
 	Name string
 	// DisplayName 是设置中的公开名称。

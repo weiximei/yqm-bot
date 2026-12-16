@@ -1,6 +1,17 @@
 <script setup lang="ts">
 /** Bot 私有对话区，协调 Go 的历史、发送和流式展示。隐藏时保留在途工作，卸载才释放连接。 */
+import { InsightSession } from '@/services/insights'
+import ProjectInbox from '@/components/business/memory/ProjectInbox.vue'
+import { useTurnCounts } from '@/components/business/memory/useInsights'
+import TurnMemory from '@/components/business/memory/TurnMemory.vue'
+import McpRecords from '@/components/business/conversation/McpRecords.vue'
+import type { McpSelection } from '@/services/mcp-center'
+import McpPicker from '@/components/business/conversation/McpPicker.vue'
+import GroupSkillPicker from './GroupSkillPicker.vue'
+import SkillPicker from '@/components/business/conversation/SkillPicker.vue'
+import type { SkillSelection } from '@/services/skill-center'
 import NativeInstructions from '@/components/business/conversation/NativeInstructions.vue'
+import { followFeedback } from '@/services/native-feedback'
 import { ArrowLeft } from '@lucide/vue'
 import {
   computed,
@@ -518,6 +529,7 @@ const sendError = ref('')
 let unconfirmed: ChatInput | undefined
 /** 尚未重新从 SQLite 读回的单个已受理轮次。 */
 interface LiveTurn {
+  /** 当前轮次的受理说明，正文出现后收起。 */ acknowledgement?: string
   /** 本次发送的稳定身份。 */ id: string
   /** 重新分配复用的原消息身份。 */ sourceId?: string
   /** 此轮重新处理的首次回复身份，普通接力省略。 */ retryOf?: string
@@ -530,7 +542,7 @@ interface LiveTurn {
   /** 浏览器收到受理回执的 Unix 毫秒。 */ startedAt: number
   /** Go 确认的成员位置及独立正文。 */ replies: LiveReply[]
   /** 自动群聊的可见负责人记录。 */ dispatch?: GroupDispatch
-  /** 首次显示正文、执行细节或结算后保持为 true，期间不回退到等待行。 */ hasOutput: boolean
+  /** 首次显示分工、回复详情或终态后保持为 true，用于呈现消息区。 */ hasOutput: boolean
 }
 /** 以请求身份分开维护各条流，成员与原消息始终属于各自轮次。 */
 const streams = shallowRef<ReadonlyMap<string, LiveTurn>>(new Map())
@@ -571,6 +583,16 @@ const liveTurns = computed(() =>
 )
 /** 首轮受理后即可定位该会话，历史读回前使用流返回的 ID。 */
 const currentThread = computed(() => thread.value || liveTurns.value[0]?.conversationId || '')
+/** 单聊每页一次核验。流式回合落库后再更新，群聊和独立工作树不查询。 */
+const memoryCounts = useTurnCounts(
+  InsightSession.BotSession,
+  () =>
+    props.visible && props.bot.kind !== BotKind.Group && !sending.value ? currentThread.value : '',
+  () =>
+    page.value.messages
+      .filter((v) => v.role === BotHistoryRole.User && !v.worktreeId)
+      .map((v) => v.id.replace(/:user$/, ''))
+)
 /** 每个提交轮次最多显示一行，指定成员用其头像，其余群消息使用群头像组合。 */
 const thinkingTurns = computed(() =>
   [...awaitingOutput.value].flatMap(([id, input]) => {
@@ -589,13 +611,43 @@ const thinkingTurns = computed(() =>
           props.bot.kind === BotKind.Group && !kind
             ? props.members.map((member) => member.avatar)
             : [],
+        acknowledgement: turn?.acknowledgement,
+        // 单聊缺少真实回执时保留头像与思考动画，群聊另外区分负责人和消息发送状态。
+        statusText:
+          props.bot.kind !== BotKind.Group
+            ? undefined
+            : turn
+              ? '已收到，正在准备回复…'
+              : input.audience === ChatAudience.Auto
+                ? '正在等待群负责人回复…'
+                : '正在发送…',
         stopping: !!turn?.dispatch && stoppingGroup.value
       }
     ]
   })
 )
+/** 当前输入独有的技能引用，确认受理后清除。 */
+const selectedSkill = ref<SkillSelection>()
+/** 随当前请求冻结的工具范围。 */
+const selectedMcp = ref<McpSelection>()
+/** 将当前接收者的工具目录交给同一会话的斜杠菜单。 */
+const mcpPicker = useTemplateRef('mcpPicker')
+/** 群聊实际受众，自动分工不分发显式技能。 */
+const skillRecipients = computed(() =>
+  props.members.filter((m) => audience.value === ChatAudience.All || memberIds.value.includes(m.id))
+)
+watch(
+  () => skillRecipients.value.map((x) => x.id).join(','),
+  () => {
+    selectedSkill.value = undefined
+  }
+)
 /** 当前可见 Bot 对话按原用户消息索引的测试提案与读取状态。 */
-const { runs: testingRuns, stale: staleTestingRuns } = useConversationRuns(
+const {
+  runs: testingRuns,
+  stale: staleTestingRuns,
+  updated: testingUpdated
+} = useConversationRuns(
   TestSource.Bot,
   () => currentThread.value,
   () => props.visible
@@ -764,6 +816,8 @@ async function read(load: () => Promise<void>): Promise<void> {
 
 /** 清理已转交给发送流程的草稿正文及 @ 选择。 */
 function clearDraft(): void {
+  selectedMcp.value = undefined
+  selectedSkill.value = undefined
   pendingWorktree.value = undefined
   draft.value = ''
   clearDraftQuote()
@@ -1369,6 +1423,7 @@ const canEditWhileSending = computed(
  */
 async function submitChat(): Promise<void> {
   const group = props.bot.kind === BotKind.Group
+  if (group && !skillRecipients.value.length) selectedSkill.value = undefined
   const selectedAudience = group
     ? (audience.value ?? (memberIds.value.length ? undefined : ChatAudience.Auto))
     : undefined
@@ -1433,6 +1488,8 @@ async function submitChat(): Promise<void> {
     if ((thread.value || liveTurns.value[0]?.conversationId || '') !== conversationId) return
   }
   if (!text.trim() && images.length) text = '请查看本轮图片。'
+  const mcpSelection = groupSourceId ? undefined : selectedMcp.value
+  const skillSelection = groupSourceId ? undefined : selectedSkill.value
   const priorTargets = unconfirmed?.memberIds ?? []
   const selectedModel = !group ? modelChoice.value : undefined
   const runtime = selectedModel
@@ -1442,6 +1499,8 @@ async function submitChat(): Promise<void> {
   const permissions = permissionsForTurn()
   const input =
     unconfirmed?.text === text &&
+    JSON.stringify(unconfirmed.mcpSelection) === JSON.stringify(mcpSelection) &&
+    JSON.stringify(unconfirmed.skillSelection) === JSON.stringify(skillSelection) &&
     unconfirmed.quotedMessageId === quotedMessageId &&
     unconfirmed.groupSourceId === groupSourceId &&
     (unconfirmed.imageIds ?? []).join(',') === (imageIds ?? []).join(',') &&
@@ -1461,6 +1520,8 @@ async function submitChat(): Promise<void> {
           id: crypto.randomUUID(),
           conversationId,
           worktreeId: pendingWorktree.value?.id,
+          skillSelection,
+          mcpSelection,
           text,
           quotedMessageId,
           imageIds,
@@ -1777,22 +1838,30 @@ async function runChat(input: ChatInput, queued?: PendingGroupTurn, resume = fal
     remaining.delete(input.id)
     awaitingOutput.value = remaining
   }
-  /** 更新单条轮次，只有可渲染内容或服务确认的终态才切换到消息区。
-   * @param turn 当前请求的最新状态，首次切换后继续沿用消息区。
+  /** 更新单条轮次。群分工可先出现，回执继续等待成员实际输出。
+   * @param turn 当前请求的最新状态。
+   * @param finished 是否收到整轮终态，省略时为尚未收到。
    */
-  const update = (turn: LiveTurn): void => {
+  const update = (turn: LiveTurn, finished = false): void => {
     const dispatch = turn.dispatch
-    const hasOutput =
-      turn.hasOutput ||
-      !!(
-        dispatch &&
-        (dispatch.phase !== GroupPhase.Routing || dispatch.steps.length || dispatch.reason)
-      ) ||
-      turn.replies.some(replyHasOutput)
+    const dispatchVisible = !!(
+      dispatch &&
+      (dispatch.phase !== GroupPhase.Routing || dispatch.steps.length || dispatch.reason)
+    )
+    const replyVisible = turn.replies.some(replyHasOutput)
+    const hasOutput = turn.hasOutput || dispatchVisible || replyVisible || finished
     streams.value = new Map(streams.value).set(input.id, { ...turn, hasOutput })
-    if (hasOutput) clearThinking()
+    if (finished || replyVisible || (dispatchVisible && !turn.replies.length)) {
+      endFeedback?.()
+      clearThinking()
+    }
   }
+  /** 当前轮次只在可见且尚无真实输出时等待回执。 */
+  let endFeedback: (() => void) | undefined
   let activeThread = conversationId
+  const unwatchFeedback = watch([currentThread, () => props.visible], ([current, visible]) => {
+    if (!visible || current !== activeThread) endFeedback?.()
+  })
   let multiple = false
   let memberFailed = false
   let dispatched = false
@@ -1833,6 +1902,7 @@ async function runChat(input: ChatInput, queued?: PendingGroupTurn, resume = fal
           retryOf: event.retryOf,
           sourceSequence: event.sourceSequence,
           input: event.userText,
+          acknowledgement: event.acknowledgement,
           images,
           quote,
           dispatch: event.dispatch,
@@ -1848,6 +1918,18 @@ async function runChat(input: ChatInput, queued?: PendingGroupTurn, resume = fal
             startedAt: event.replies ? undefined : Date.now()
           }))
         })
+        if (!resume && props.visible && event.feedback && awaitingOutput.value.has(input.id)) {
+          endFeedback = followFeedback(
+            event.feedback,
+            'bot:' + props.bot.id + ':' + event.conversationId,
+            input.id,
+            (text) => {
+              const turn = streams.value.get(input.id)
+              if (turn && awaitingOutput.value.has(input.id) && !lifetime.signal.aborted)
+                update({ ...turn, acknowledgement: text })
+            }
+          )
+        }
         emit('changed')
       } else if (event.kind === ChatEventKind.Dispatch) {
         if (current) update({ ...current, dispatch: event.dispatch })
@@ -1858,9 +1940,8 @@ async function runChat(input: ChatInput, queued?: PendingGroupTurn, resume = fal
             : (event.replyId ?? current.replies[0]?.id)
         if (event.kind === ChatEventKind.ReplyFinished && event.state === BotTurnState.Failed)
           memberFailed = true
-        update({
+        const next: LiveTurn = {
           ...current,
-          hasOutput: current.hasOutput || event.kind === ChatEventKind.Finished,
           dispatch:
             event.kind === ChatEventKind.Finished
               ? (event.dispatch ?? current.dispatch)
@@ -1892,7 +1973,8 @@ async function runChat(input: ChatInput, queued?: PendingGroupTurn, resume = fal
               return { ...reply, state: BotTurnState.Running, startedAt: Date.now() }
             return settleLiveReply(reply, event.state)
           })
-        })
+        }
+        update(next, event.kind === ChatEventKind.Finished)
       }
     }
     const outcome = resume
@@ -1909,6 +1991,8 @@ async function runChat(input: ChatInput, queued?: PendingGroupTurn, resume = fal
       sendError.value = failure instanceof Error ? failure.message : '消息发送失败'
     }
   } finally {
+    endFeedback?.()
+    unwatchFeedback()
     channel.abort()
     if (!lifetime.signal.aborted) {
       clearThinking()
@@ -2259,6 +2343,13 @@ onScopeDispose(() => {
           </span>
         </div>
       </header>
+      <ProjectInbox
+        v-if="visible && currentThread && bot.kind !== BotKind.Group"
+        :key="currentThread"
+        :session="currentThread"
+        :kind="InsightSession.BotSession"
+        :revision="page.messages.at(-1)?.id"
+      />
       <MessageScroller class="h-auto flex-1">
         <MessageScrollerViewport
           class="bot-message-scroll"
@@ -2350,6 +2441,23 @@ onScopeDispose(() => {
                       />
                     </MessageAvatar>
                     <MessageContent class="bot-message-content gap-0">
+                      <TurnMemory
+                        v-if="
+                          visible &&
+                          currentThread &&
+                          bot.kind !== BotKind.Group &&
+                          message.role === BotHistoryRole.User &&
+                          !message.worktreeId
+                        "
+                        :kind="InsightSession.BotSession"
+                        :session="currentThread"
+                        :turn="message.id.replace(/:user$/, '')"
+                        :count="memoryCounts[message.id.replace(/:user$/, '')] ?? 0"
+                      />
+                      <McpRecords
+                        v-if="message.role === BotHistoryRole.User"
+                        :turn="message.id.replace(/:user$/, '')"
+                      />
                       <BotUserMessageBubble
                         v-if="message.role === BotHistoryRole.User"
                         :body="message.body"
@@ -2418,16 +2526,14 @@ onScopeDispose(() => {
                           @assign="assignGroupSource(message.source)"
                         />
                       </template>
-                      <template
-                        v-for="proposal in [testingRuns.get(message.id)]"
-                        :key="proposal?.id"
-                      >
+                      <template v-for="proposal in testingRuns.get(message.id)" :key="proposal?.id">
                         <ConversationRunCard
                           v-if="proposal"
                           :kind="TestSource.Bot"
                           :session-id="currentThread"
                           :proposal="proposal"
                           :stale="staleTestingRuns"
+                          :updated="testingUpdated"
                         />
                       </template>
                       <NativeInstructions :items="message.nativeInputs" />
@@ -2735,13 +2841,53 @@ onScopeDispose(() => {
           v-for="turn in thinkingTurns"
           :key="turn.id"
           :stopping="turn.stopping"
+          :acknowledgement="turn.acknowledgement"
+          :status-text="turn.statusText"
         >
           <template #avatar>
             <BotAvatar :kind="turn.kind" :group="turn.group" :size="16" />
           </template>
         </BotThinkingIndicator>
       </div>
+      <McpPicker
+        ref="mcpPicker"
+        :skill="selectedSkill"
+        v-if="
+          visible &&
+          !groupSource &&
+          !modelChoice &&
+          !pendingWorktree &&
+          (bot.kind !== BotKind.Group || (!audience && skillRecipients.length))
+        "
+        v-model="selectedMcp"
+        :target="{ ownerId: bot.id, conversationId: currentThread }"
+        :manual="bot.kind === BotKind.Group"
+        :members="bot.kind === BotKind.Group ? skillRecipients : undefined"
+        :disabled="preparingInput || sending"
+      />
+      <GroupSkillPicker
+        v-if="visible && !groupSource && bot.kind === BotKind.Group && skillRecipients.length > 1"
+        v-model="selectedSkill"
+        :owner="bot.id"
+        :conversation="currentThread"
+        :recipients="skillRecipients"
+        :disabled="preparingInput || sending"
+      />
+      <SkillPicker
+        v-else-if="
+          visible && !groupSource && (bot.kind !== BotKind.Group || skillRecipients.length === 1)
+        "
+        v-model="selectedSkill"
+        class="bot-reading-column"
+        :target="{
+          ownerId: bot.id,
+          conversationId: currentThread,
+          memberId: bot.kind === BotKind.Group ? skillRecipients[0]?.id : undefined
+        }"
+        :disabled="preparingInput || sending"
+      />
       <BotComposer
+        :mcp-menu="mcpPicker?.menu"
         v-if="visible"
         ref="composer"
         v-model="draft"
@@ -2812,6 +2958,8 @@ onScopeDispose(() => {
       v-if="visible && testingOpen && currentThread"
       class="bot-testing-drawer"
       :key="currentThread"
+      :group-id="bot.kind === BotKind.Group ? bot.id : undefined"
+      :members="members"
       :kind="TestSource.Bot"
       :session-id="currentThread"
       @close="testingOpen = false"

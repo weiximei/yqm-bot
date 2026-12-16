@@ -3,6 +3,7 @@ package airoutes
 import (
 	"context"
 	"errors"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/aiprofile"
 	"net/http"
 
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/ai"
@@ -52,6 +53,13 @@ func registerSettings(mux *http.ServeMux, chat *botchat.ChatService) {
 				AllModels bool `json:"allModels"`
 			}
 			if transport.ReadJSON(w, r, &input) {
+				if input.AllModels && input.Model == "" {
+					view, err := chat.Feedback().Catalog(r.Context(), aiprofile.Selection{Provider: settingsProvider(r)}, r.URL.Query().Get("refresh") == "1")
+					if transport.FinishError(w, err) {
+						transport.WriteJSON(w, 200, view)
+					}
+					return
+				}
 				view, err := chat.AICatalog(r.Context(), settingsProvider(r), input.Model, input.AllModels)
 				if transport.FinishError(w, err) {
 					transport.WriteJSON(w, http.StatusOK, view)

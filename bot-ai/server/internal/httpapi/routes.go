@@ -4,6 +4,9 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/bot/mainbot/proactive"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/httpapi/memoryroutes"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/memory"
 	"io"
 	"io/fs"
 	"net/http"
@@ -34,6 +37,7 @@ import (
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/skills/authoring"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/testingworkbench"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/toolinstall"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/workbench/orchestration"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/workbench/profile"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/workbench/usage"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/workbench/workspace"
@@ -74,8 +78,14 @@ const (
 
 // Services 是根命令装配的工作台业务与后台运行时。
 type Services struct {
+	// Daily 每日主动消息，可选装配。
+	Daily *proactive.Service
+	// Memory 维护本机用户独立保存的记忆。
+	Memory *memory.Service
 	// MainBot 提供本机置顶会话及任务派发。
 	MainBot *mainbot.Service
+	// Engine 统一受理所有新任务及原对话控制。
+	Engine *orchestration.Service
 	// Visualizations 提供历史回复中的交互式 HTML 快照。
 	Visualizations *visualization.Store
 	// Streams 使已受理的对话轮次独立于浏览器网络连接。
@@ -136,17 +146,20 @@ func New(host string, check func(context.Context) error, assets fs.FS, services 
 	if services.DesktopDataID != "" && services.Chat != nil && services.Agents != nil && services.Testing != nil {
 		desktoproutes.RegisterTasks(mux, services.DesktopDataID, services.Chat.DesktopTasks, services.Agents.DesktopTasks, services.Testing.DesktopTasks)
 	}
+	memoryroutes.Register(mux, services.Memory)
+	memoryroutes.RegisterDaily(mux, services.Daily)
 	testingroutes.Register(mux, services.Testing)
 	visualizationroutes.Register(mux, services.Visualizations)
 	transport.RegisterTurnStreams(mux, services.Streams)
-	botroutes.RegisterMainBot(mux, services.MainBot)
-	botroutes.Register(mux, services.Library, services.History, services.Chat, services.Streams)
+	botroutes.RegisterMainBot(mux, services.MainBot, services.Engine)
+	workbenchroutes.RegisterDialogue(mux, services.Engine)
+	botroutes.Register(mux, services.Library, services.History, services.Chat, services.Streams, services.Engine)
 	var saveTerminalHistory terminalhistory.SaveHistory
 	if services.Agents != nil {
 		saveTerminalHistory = services.Agents.SaveTerminalHistory
 	}
 	airoutes.Register(mux, services.Chat, services.Releases, services.Installations, saveTerminalHistory)
-	agentroutes.Register(mux, services.Agents, services.Streams)
+	agentroutes.Register(mux, services.Agents, services.Streams, services.Engine)
 	workbenchroutes.Register(mux, services.Workspaces, services.PersonalProfile, services.Usage, services.Budget, services.Testing)
 	workbenchroutes.RegisterChatFiles(mux, services.Agents, services.Chat, services.Testing)
 	workbenchroutes.RegisterGit(mux, services.Workspaces, services.Git)
@@ -158,7 +171,7 @@ func New(host string, check func(context.Context) error, assets fs.FS, services 
 	if services.Agents != nil {
 		skillModel = services.Agents.StreamDraft
 	}
-	skillroutes.Register(mux, services.Skills, services.Streams, skillModel)
+	skillroutes.Register(mux, services.Skills, services.Streams, skillModel, services.Chat.SkillCenter())
 	if services.ServerConfig != nil {
 		registerServerSettings(mux, services.ServerConfig, services.Restart)
 	}

@@ -160,21 +160,6 @@ func (r *Repository) recentFailureRuns(ctx context.Context, projectID string) ([
 	return runs, rows.Err()
 }
 
-// saveFlowDraft 同时登记可复用用例和引用它们的编排，避免部分写入后留下孤立资产。
-func (r *Repository) saveFlowDraft(ctx context.Context, flow Asset, cases []Asset) error {
-	if len(cases) == 0 {
-		return r.save(ctx, assetDoc, flow.ID, flow)
-	}
-	return storage.Write(ctx, r.db, func(tx *sql.Tx) error {
-		for _, asset := range cases {
-			if err := saveDocument(ctx, tx, assetDoc, asset.ID, asset); err != nil {
-				return err
-			}
-		}
-		return saveDocument(ctx, tx, assetDoc, flow.ID, flow)
-	})
-}
-
 // saveLocatorRepairs 在确认目录修订仍一致的事务中保存草稿、原报告摘要及其复测记录。
 func (r *Repository) saveLocatorRepairs(ctx context.Context, run Run, assets []Asset, retest Run, workspaceID string, version int64) error {
 	return storage.Write(ctx, r.db, func(tx *sql.Tx) error {
@@ -375,4 +360,106 @@ func (r *Repository) saveMaterials(ctx context.Context, task DevelopmentTask, co
 		return err
 	}
 	return tx.Commit()
+}
+
+// toolAssets 在数据库中按项目、名称分页，工具不加载其他项目的资产。
+func (r *Repository) toolAssets(ctx context.Context, project, query string, offset int) ([]Asset, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT body FROM testing_documents WHERE kind=? AND del_flag='0' AND json_extract(body,'$.projectId')=? AND instr(lower(json_extract(body,'$.draft.name')),lower(?))>0 ORDER BY rowid DESC LIMIT 20 OFFSET ?`, assetDoc, project, query, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Asset
+	for rows.Next() {
+		var raw []byte
+		var a Asset
+		if err = rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal(raw, &a); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// commitIndex 提交本批全部记录并清除同一事务的恢复内容。
+func (r *Repository) commitIndex(ctx context.Context, id string, writes []definitionWrite) error {
+	return storage.Write(ctx, r.db, func(tx *sql.Tx) error {
+		for _, w := range writes {
+			if err := saveDocument(ctx, tx, w.kind, w.id, w.value); err != nil {
+				return err
+			}
+		}
+		return saveDocument(ctx, tx, journalDoc, id, sourceJournal{ID: id})
+	})
+}
+
+// projectAssets 只读本项目资产，避免工作台分页截断引用关系。
+func (r *Repository) projectAssets(ctx context.Context, project string) ([]Asset, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT body FROM testing_documents WHERE kind=? AND del_flag='0' AND json_extract(body,'$.projectId')=? ORDER BY id`, assetDoc, project)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var assets []Asset
+	for rows.Next() {
+		var a Asset
+		var body []byte
+		if err := rows.Scan(&body); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(body, &a); err != nil {
+			return nil, err
+		}
+		assets = append(assets, a)
+	}
+	return assets, rows.Err()
+}
+
+// taskEvidence 按受理时刻倒序查询本任务已结束的真实验收，流式传给 visit，返回 false 即停止读取。
+func (r *Repository) taskEvidence(ctx context.Context, id, env string, visit func(Run) bool) error {
+	rows, err := r.db.QueryContext(ctx, `SELECT body FROM testing_documents WHERE kind=? AND del_flag='0' AND json_extract(body,'$.taskId')=? AND json_extract(body,'$.start.environmentId')=? AND json_extract(body,'$.finished') IS NOT NULL AND json_array_length(body,'$.acceptance')>0 ORDER BY json_extract(body,'$.created') DESC,id DESC`, runDoc, id, env)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var body []byte
+		var run Run
+		if err := rows.Scan(&body); err != nil {
+			return err
+		}
+		if err := json.Unmarshal(body, &run); err != nil {
+			return err
+		}
+		if !visit(run) {
+			break
+		}
+	}
+	return rows.Err()
+}
+
+// elementPages 只读取本项目已登记页面，限制扫描结果归属。
+func (r *Repository) elementPages(ctx context.Context, project string) ([]ElementSource, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT body FROM testing_documents WHERE kind=? AND del_flag='0' AND json_extract(body,'$.projectId')=? ORDER BY id`, elementDoc, project)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var pages []ElementSource
+	for rows.Next() {
+		var body []byte
+		var page ElementSource
+		if err := rows.Scan(&body); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(body, &page); err != nil {
+			return nil, err
+		}
+		pages = append(pages, page)
+	}
+	return pages, rows.Err()
 }

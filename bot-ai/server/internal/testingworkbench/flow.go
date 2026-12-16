@@ -89,8 +89,17 @@ func (s *Service) inspectFlowAssets(ctx context.Context, projectID string, membe
 				version = currentDefinitionVersion
 			}
 			if def, err := definition(asset, version); err == nil {
+				if def.SourceID != "" {
+					def.Steps, err = s.resolveElements(ctx, projectID, def)
+					if err != nil {
+						return result, err
+					}
+				}
 				item.CaseVariables = caseVariables(def)
 				for _, output := range item.Outputs {
+					if _, duplicate := lastOutput[output]; duplicate && member.MemberID != "" {
+						return result, invalid("前序输出名称重复：" + output)
+					}
 					lastOutput[output] = i
 				}
 				continue

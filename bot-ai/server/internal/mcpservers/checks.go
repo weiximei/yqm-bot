@@ -69,6 +69,9 @@ func (s *Service) probeRevision(ctx context.Context, id string, revision int64) 
 	if item.Revision != revision {
 		return Server{}, ErrConflict
 	}
+	if item.Transport == Builtin {
+		return s.public(item)
+	}
 	secrets, err := s.open(item)
 	if err != nil {
 		return Server{}, err
@@ -77,12 +80,12 @@ func (s *Service) probeRevision(ctx context.Context, id string, revision int64) 
 	defer cancel()
 	check := probe(probeCtx, item.Config, secrets)
 	if check.State != Available && item.Check != nil {
-		check.Tools = item.Check.Tools
+		check.Tools, check.Truncated = item.Check.Tools, item.Check.Truncated
 	}
 	if ctx.Err() != nil {
 		return Server{}, ctx.Err()
 	}
-	if err := s.repo.saveCheck(ctx, id, revision, check); err != nil {
+	if err := s.Gate.Change(id, func() error { return s.repo.saveCheck(ctx, id, revision, check) }); err != nil {
 		return Server{}, err
 	}
 	item.Check = &check

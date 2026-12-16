@@ -1,8 +1,11 @@
 /** 公共 MCP 设置的同源 API。调用方释放页面读取，服务端保存配置与最近的检查结果。 */
+import { z } from 'zod'
+import { ruleSchema, type McpRules } from './mcp-center'
 import { Method, object, request } from './local-request'
 
 /** MCP 传输协议值，与 Go 设置接口一致。 */
 export enum McpTransport {
+  /** 随二进制交付，无外部地址。 */ Builtin = 'builtin',
   /** 远程 HTTP MCP。 */ Http = 'streamable-http',
   /** 用户显式启动的本机命令。 */ Stdio = 'stdio'
 }
@@ -35,6 +38,13 @@ export interface McpDraft {
 
 /** 最近一次实际协议连接的公开摘要。 */
 export interface McpCheck {
+  /** 内置提供者的稳定包名。 */ packageId?: string
+  /** 内置声明和资源的完整摘要。 */ packageDigest?: string
+  /** 官方版本。 */ packageVersion?: string
+  /** 固定逐次授权的工具名。 */ approval?: string[]
+  /** 只读声明摘要。 */ descriptions?: Record<string, string>
+  /** 成功清单的不可变摘要，旧配置可能缺失。 */ digests?: Record<string, string>
+  /** 清单只列出部分工具。 */ truncated?: boolean
   /** 由 Go 返回的诊断状态。 */ state: McpCheckState
   /** 完成时间，Unix 毫秒。 */ time: number
   /** 工具名列表，检查失败后可能是上次成功的记录。 */ tools: string[]
@@ -43,6 +53,7 @@ export interface McpCheck {
 
 /** 已保存服务器和数据库修订，秘密值永远不在读模型返回。 */
 export interface McpServer extends Omit<McpDraft, 'secrets'> {
+  /** 仅通过授权入口更新。 */ rules?: McpRules
   /** 稳定服务器身份。 */ id: string
   /** 修改配置时使用的乐观锁。 */ revision: number
   /** 公共设置里的启停状态。 */ enabled: boolean
@@ -93,7 +104,9 @@ function decodeDraft(raw: unknown): McpDraft {
   const scope = object(data?.scope)
   if (
     typeof data?.name !== 'string' ||
-    (data.transport !== McpTransport.Http && data.transport !== McpTransport.Stdio) ||
+    (data.transport !== McpTransport.Http &&
+      data.transport !== McpTransport.Stdio &&
+      data.transport !== McpTransport.Builtin) ||
     typeof scope?.futureWorkspaces !== 'boolean'
   )
     throw new Error('MCP 配置响应无效')
@@ -140,6 +153,13 @@ function decodeServer(raw: unknown): McpServer {
       throw new Error('MCP 检查状态无效')
     check = {
       state: result.state,
+      packageVersion: optionalString(result.packageVersion),
+      packageId: optionalString(result.packageId),
+      packageDigest: optionalString(result.packageDigest),
+      approval: strings(result.approval),
+      descriptions: z.record(z.string(), z.string()).optional().parse(result.descriptions),
+      digests: z.record(z.string(), z.string()).optional().parse(result.digests),
+      truncated: z.boolean().optional().parse(result.truncated),
       time: result.time,
       tools: strings(result.tools),
       message: optionalString(result.message)
@@ -151,6 +171,7 @@ function decodeServer(raw: unknown): McpServer {
     revision: data.revision,
     enabled: data.enabled,
     secretNames: strings(data.secretNames),
+    rules: z.record(z.string(), ruleSchema).optional().parse(data.rules),
     check
   }
 }
@@ -294,4 +315,22 @@ export async function checkMcpServer(server: McpServer, signal: AbortSignal): Pr
  */
 function serverPath(server: McpServer): string {
   return path + '/' + encodeURIComponent(server.id)
+}
+
+/** 以所见版本保存完整策略。
+ * @param server 当前设置。
+ * @param rules 已确认授权。
+ * @param signal 详情生命周期。
+ * @returns 新修订。
+ * @throws 保存冲突或请求失败。
+ */
+export async function saveMcpRules(server: McpServer, rules: McpRules, signal: AbortSignal) {
+  return decodeServer(
+    await request(
+      '/api/v2/mcp/servers/' + encodeURIComponent(server.id) + '/policy',
+      Method.Put,
+      signal,
+      { expectedRevision: server.revision, rules }
+    )
+  )
 }

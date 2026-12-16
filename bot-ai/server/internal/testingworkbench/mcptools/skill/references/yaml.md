@@ -1,0 +1,1 @@
+支持 schemaVersion: 1 和 2。保留原版本，V2 保留 kind、id、步骤 id 及环节 memberId。引用 @页面.控件 前须在工作台核对已生效的元素库，定位不明确时请用户在受控页面扫描或点选。不得编造控件，导入后需本机重新授权并核对规则断言。用例 steps 按 prepare、verify、cleanup 排序。优先同项目已观察的唯一定位，禁止编造。输出用 read 的 output，流程 members 按先后顺序引用已保存的用例，bindings 用 "{{变量}}" 传前序输出。不要将真实秘密放入 YAML。见 examples/case.yaml 和 templates/flow.yaml。

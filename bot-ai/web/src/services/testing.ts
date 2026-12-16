@@ -16,6 +16,9 @@ import {
 } from './testing-browser-recovery'
 import {
   AssetKind,
+  HandoffPhase,
+  type HandoffCommand,
+  type HandoffRecord,
   TestAction,
   TestCaseDraftField,
   TestDraftJobStatus,
@@ -45,6 +48,9 @@ import {
   type TestMaterialDirectory,
   type TestMaterialDirectorySelection,
   type TestLiveView,
+  type FlowAssertion,
+  type DefinitionPreview,
+  type ElementSource,
   type TestAsset,
   type TestAssetYAMLEdit,
   type TestAssetYAMLForm,
@@ -52,6 +58,7 @@ import {
   type TestAssetYAMLSource,
   type TestBaseline,
   type TestConversationLink,
+  TestProposalState,
   type TestConversationRun,
   type TestConversationRunProgress,
   type TestConversationView,
@@ -189,6 +196,7 @@ const materialDirectory = record({
 })
 /** 浏览器步骤 JSON 结构。 */
 const step = record({
+  id: (value) => value === undefined || string(value),
   name: string,
   action: choice(TestAction),
   phase: choice(TestPhase),
@@ -209,6 +217,14 @@ const optional =
   (check: Check): Check =>
   (value) =>
     value === null || check(value)
+/** 新增字段可以省略，存在时严格检查类型。
+ * @param check 字段校验器。
+ * @returns 旧协议缺省或字段有效时通过。
+ */
+const omitted =
+  (check: Check): Check =>
+  (value) =>
+    value === undefined || check(value)
 /** 步间停留必须是约定的三个毫秒值，旧快照允许缺省。 */
 const stepDelay: Check = (value) =>
   value === undefined ||
@@ -232,6 +248,7 @@ const draftDataSources = array(
 
 /** 完整测试内容。 */
 const definition = record({
+  sourceId: omitted(string),
   name: string,
   goal: string,
   module: string,
@@ -243,6 +260,7 @@ const definition = record({
       record({
         id: string,
         version: integer,
+        memberId: omitted(string),
         bindings: optional(dictionary),
         purpose: (value) => value === undefined || string(value)
       })
@@ -334,6 +352,9 @@ const result = record({
 })
 /** 规则断言绑定同时校验规则版本、用例身份及有序步骤下标。 */
 const verification = record({
+  memberId: omitted(string),
+  digest: omitted(string),
+  assertions: omitted(array(string)),
   assetId: string,
   version: integer,
   revision: integer,
@@ -404,14 +425,25 @@ const acceptanceFields = {
   reason: (value: unknown) => value === undefined || string(value)
 }
 
+/** 任务预览和已运行消息都使用当前部署的逐规则计数。 */
+const evidenceSummary = record({
+  total: integer,
+  covered: integer,
+  ready: integer,
+  passed: integer,
+  excluded: integer
+})
 /** 任务验收预览索引与冻结令牌。 */
 const taskAcceptance = record({
+  summary: omitted(evidenceSummary),
   token: string,
   revision: integer,
   environment,
   items: array(
     record({
       ...acceptanceFields,
+      outcome: omitted(choice(TestOutcome)),
+      lastRun: omitted(string),
       name: string,
       version: integer,
       revision: integer,
@@ -422,6 +454,7 @@ const taskAcceptance = record({
 
 /** 会话报告仅接收可公开字段，运行和步骤使用相同的状态枚举。 */
 const conversationRunProgress = record({
+  waiting: (v) => v === undefined || bool(v),
   id: string,
   reportPath: (value) => typeof value === 'string' && value.startsWith('/?'),
   status: choice(TestOutcome),
@@ -433,6 +466,13 @@ const conversationRunProgress = record({
 
 /** 会话提案可处于识别中、待确认、有阻塞或已提交。 */
 const conversationRun = record({
+  summary: omitted(evidenceSummary),
+  state: (v) => v === undefined || choice(TestProposalState)(v),
+  projectName: (v) => v === undefined || string(v),
+  selectable: (v) => v === undefined || bool(v),
+  effects: (value) => value === undefined || array(string)(value),
+  previous: (value) => value === undefined || string(value),
+  viewport: (value) => value === undefined || choice(TestViewport)(value),
   id: string,
   messageId: string,
   checking: bool,
@@ -682,6 +722,40 @@ const segment = encodeURIComponent
 
 /** 统一测试 API。所有方法均由调用方传入取消信号，失败通过 Promise 拒绝。 */
 export const testing = {
+  /** 读取或推进主 Bot 群内交接。服务端负责权限及终态。
+   * @param command 用户确认的动作及修订。
+   * @param signal 离开时取消等待。
+   * @returns 最新状态，过期或无权时拒绝。
+   * @example
+   * import { testing } from '@/services/testing'
+   * import { HandoffAction } from '@/services/testing-types'
+   * const controller = new AbortController()
+   * await testing.handoff({action: HandoffAction.Read, groupId, conversationId, testTaskId, revision: 0}, controller.signal)
+   * // 离开页面时调用 controller.abort()，不会停止服务端任务。
+   */
+  handoff: (command: HandoffCommand, signal: AbortSignal) =>
+    call<HandoffRecord>(
+      '/handoffs',
+      Method.Post,
+      signal,
+      record({
+        phase: choice(HandoffPhase),
+        deadline: string,
+        limit: integer,
+        auto: bool,
+        detail: omitted(string),
+        receiptPending: omitted(bool),
+        revision: integer,
+        note: string,
+        share: string,
+        requirementRevision: integer,
+        deploymentVersion: string,
+        testRunId: string,
+        jobs: array(record({ taskId: string, memberId: string, graphRunId: string }))
+      }),
+      command,
+      20000
+    ),
   /** 读取近期同类失败与已核验的复测结果。
    * @param projectId 已选项目，空字符串读取全局。
    * @param signal 离开列表时取消查询。
@@ -980,6 +1054,82 @@ export const testing = {
       signal,
       assetYAMLSource
     ),
+  /** 本地项目定义导出及导入。
+   * @param projectId 当前项目。
+   * @param environmentId 本机目标环境。
+   * @param text 导入原文，空表示导出。
+   * @param token 明确确认的预览令牌。
+   * @param signal 取消信号。
+   * @returns 已核验结果，文件冲突、校验或持久化失败时拒绝。
+   */
+  definitions: (
+    projectId: string,
+    environmentId: string,
+    text: string,
+    token: string | undefined,
+    signal: AbortSignal
+  ) =>
+    call<DefinitionPreview>(
+      '/definitions',
+      Method.Post,
+      signal,
+      record({ text: string, token: string, paths: array(string), imported: bool }),
+      { projectId, environmentId, text, token }
+    ),
+  /** 请求正式编排的可选断言。
+   * @param value 同项目编排资产。
+   * @param signal 切换时取消。
+   * @returns 已核对的坐标，依赖变化或未激活时拒绝。
+   */
+  flowAssertions: (value: TestAsset, signal: AbortSignal) =>
+    call<FlowAssertion[]>(
+      '/flow-assertions',
+      Method.Post,
+      signal,
+      array(
+        record({
+          memberId: string,
+          memberName: string,
+          assertionId: string,
+          name: string,
+          index: integer,
+          digest: string
+        })
+      ),
+      { projectId: value.projectId, id: value.id }
+    ),
+  /** 读取或修改当前项目元素库，未明确保存时仅比较。
+   * @param value 文件身份、修订及可选录制会话。
+   * @param signal 组件生命周期。
+   * @returns 最新文件，冲突或校验失败时拒绝。
+   */
+  elements: (
+    value: Pick<ElementSource, 'id' | 'projectId'> &
+      Partial<ElementSource> & {
+        /** 受控扫描来源。 */ recordingId?: string
+        /** 允许写入。 */ save?: boolean
+        /** 激活当前稿。 */ activate?: boolean
+      },
+    signal: AbortSignal
+  ) =>
+    call<ElementSource>(
+      '/elements',
+      Method.Post,
+      signal,
+      record({
+        id: string,
+        projectId: string,
+        text: string,
+        current: string,
+        fingerprint: string,
+        revision: integer,
+        changed: bool,
+        references: array(string),
+        comparison: omitted(array(string)),
+        observed: omitted(string)
+      }),
+      value
+    ),
   /** 校验输入原文，或把表单字段同步进原 YAML，不提交变更。
    * @param value 原文和可选的表单定义。
    * @param signal 取消信号。
@@ -1072,6 +1222,32 @@ export const testing = {
       Method.Get,
       signal,
       array(conversationRun)
+    ),
+  /** 在同源卡片刷新快照或放弃提案，成功后由订阅重新读取。
+   * @param kind 真实会话类别。
+   * @param sessionId 当前会话。
+   * @param id 服务器分配的提案。
+   * @param body 所见令牌与调整范围或放弃意图。
+   * @param signal 组件生命周期。
+   * @returns 持久化状态，冲突或撤权时拒绝。
+   */
+  reviseProposal: (
+    kind: TestSource,
+    sessionId: string,
+    id: string,
+    body: {
+      /** 所见版本。 */ token: string
+      /** 用户拒绝。 */ reject: boolean
+      /** 收窄的范围。 */ ruleIds?: string[]
+    },
+    signal: AbortSignal
+  ) =>
+    call<TestProposalState>(
+      `/conversations/${kind}/${segment(sessionId)}/run-previews/${segment(id)}/revise`,
+      Method.Post,
+      signal,
+      choice(TestProposalState),
+      body
     ),
   /** 由确认卡提交任务验收。相同提案重试时读回同一次运行。
    * @param kind 当前对话来源。

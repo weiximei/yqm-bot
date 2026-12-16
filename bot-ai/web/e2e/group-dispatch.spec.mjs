@@ -201,7 +201,7 @@ test('群负责人用模型聊天、收集目标，并根据前文把任务交�
 
 test('群消息立即进入对话，未确认时保留气泡和下一条草稿并原样重试', async ({ page, workbench }) => {
   const { group } = await createRelayGroup(workbench)
-  const path = `/api/v1/bots/${group}/chat`
+  const path = `/api/v2/bots/${group}/chat`
   const finishFirst = Promise.withResolvers()
   let first = true
   await page.route('**' + path, async (route) => {
@@ -312,7 +312,8 @@ test('群聊不同成员可以并行处理各自的原消息', async ({ page, wo
     history.getByRole('article', { name: '你' }).getByText('验证 Agent 执行过程')
   ).toBeVisible()
   await expect(stopWriter).toHaveCount(0)
-  const thinking = history.getByRole('status').filter({ hasText: '正在思考' })
+  // 指定成员受理后，用已持久化的自然回执替换短暂的等待动画。
+  const thinking = history.getByRole('status').filter({ hasText: '我先看看这条消息里的要求。' })
   await expect(thinking).toHaveCount(1)
 
   await select.click()
@@ -343,4 +344,73 @@ test('群聊不同成员可以并行处理各自的原消息', async ({ page, wo
   expect(messages).toHaveLength(4)
   expect(messages[1].source.id).toBe(messages[0].id)
   expect(messages[3].source.id).toBe(messages[2].id)
+})
+
+test('群分工显示后仍能看到一次负责人回执，两位接力成员不重复生成', async ({ page, workbench }) => {
+  const { group } = await createRelayGroup(workbench)
+  const settings = '/api/v2/settings/ai/feedback-model'
+  await expect
+    .poll(async () => (await workbench.get(settings + '?provider=codex')).status)
+    .not.toBe('discovering')
+  const initial = await workbench.get(settings + '?provider=codex')
+  const configured = await page.request.put(workbench.url + settings, {
+    data: {
+      provider: 'codex',
+      requestId: randomUUID(),
+      expectedConnectionRevision: initial.connectionRevision,
+      expectedRevision: initial.revision,
+      mode: 'manual',
+      modelId: 'fixture-pro'
+    }
+  })
+  expect(configured.status(), await configured.text()).toBe(200)
+  await page.goto(workbench.url)
+  await expect(page.getByRole('complementary', { name: '轻量模型用量说明' })).toBeVisible()
+  await page.getByRole('button', { name: '知道了', exact: true }).click()
+  await page.getByRole('button', { name: '产品研究群', exact: true }).click()
+  const chat = page.getByRole('region', { name: '历史对话' })
+  await chat
+    .getByRole('textbox', { name: '消息内容' })
+    .fill('先对比竞品，再写一段产品文案，帮我整理')
+  const chatURL = workbench.url + '/api/v2/bots/' + group + '/chat'
+  const hold = Promise.withResolvers()
+  await page.route(
+    chatURL,
+    async (route) => {
+      await hold.promise
+      await route.continue()
+    },
+    { times: 1 }
+  )
+  try {
+    await chat.getByRole('button', { name: '发送消息' }).click()
+    await expect(
+      chat.getByRole('status').filter({ hasText: '正在等待群负责人回复…' })
+    ).toBeVisible()
+  } catch (error) {
+    hold.resolve()
+    throw error
+  }
+  const sent = page.waitForResponse(chatURL)
+  hold.resolve()
+  const response = await sent
+  expect(response.status()).toBe(200)
+  const ack = chat.getByRole('status').filter({ hasText: '收到，我先梳理一下。' })
+  await expect(chat.getByRole('region', { name: '群负责人分配' })).toBeVisible()
+  await expect(ack).toHaveCount(1)
+  await expect(chat.getByText('成员已交付').first()).toBeVisible()
+  await expect(ack).toHaveCount(0)
+  await expect(chat.getByText('成员已交付', { exact: true })).toHaveCount(2)
+  await expect(chat.getByRole('region', { name: '群负责人交付核对' })).toContainText('本轮已完成')
+  const [thread] = await workbench.get(`/api/v1/bots/${group}/conversations`)
+  const snapshot = await workbench.get(`/api/v2/conversations/bot:${group}:${thread.id}/snapshot`)
+  const receipts = snapshot.messages.filter((message) => message.kind === 'ack')
+  expect(receipts).toHaveLength(1)
+  expect(receipts[0].replyTo).toBe(response.request().postDataJSON().id)
+  const calls = (await workbench.acpEvents())
+    .trim()
+    .split('\n')
+    .map(JSON.parse)
+    .filter((e) => e.method === 'session/prompt' && e.model === 'fixture-pro')
+  expect(calls.map((e) => e.provider)).toEqual(['codex'])
 })

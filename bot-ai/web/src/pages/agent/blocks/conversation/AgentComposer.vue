@@ -16,6 +16,7 @@ import ConversationActionsMenu from '@/components/business/conversation/Conversa
 import {
   attachmentAction,
   ConversationActionId,
+  type McpMenu,
   type ConversationAction
 } from '@/components/business/conversation/conversation-actions'
 import ConversationFileIcon from '@/components/business/conversation/ConversationFileIcon.vue'
@@ -27,6 +28,7 @@ import ConversationTextInput from '@/components/business/conversation/Conversati
 
 /** 当前会话可用能力与执行状态。 */
 const props = defineProps<{
+  /** 当前接收者的 MCP 菜单，未确定目标时省略。 */ mcpMenu?: McpMenu
   /** Go 正在执行本会话。 */ running: boolean
   /** 当前独立任务的名称，普通会话留空。 */ worktree?: string
   /** 可安全发出停止请求。 */ canStop: boolean
@@ -187,6 +189,7 @@ defineExpose({ focus })
         @browse="picker?.click()"
       >
         <CliCommandMenu
+          :mcp-menu="mcpMenu"
           v-model="text"
           :connection="permissionTarget"
           :commands="commands"

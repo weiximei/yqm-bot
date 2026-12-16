@@ -58,6 +58,7 @@ func (chat *ChatService) planGroup(ctx context.Context, botID string, input *Tur
 		var decision group.Decision
 		decision, err = group.Plan(planCtx, model.Model, request)
 		if err == nil && ctx.Err() == nil {
+			decision.Coordinator = conversation.FeedbackStart{Provider: model.Provider, ConnectionID: model.ID, Revision: model.Revision}
 			return decision, nil
 		}
 	}
@@ -85,7 +86,7 @@ func (chat *ChatService) groupPlanningRequest(ctx context.Context, reader chatRe
 	if err != nil {
 		return group.Request{}, err
 	}
-	if settings.Context && input.ConversationID != "" {
+	if settings.Context && input.ConversationID != "" && (chat.resources == nil || !chat.resources.Memory.Temporary(ctx)) {
 		history, err := reader.priorMessages(ctx, input.ConversationID, 0, before, quoteID)
 		if err != nil {
 			return group.Request{}, err

@@ -22,6 +22,8 @@ var ErrConflict = errors.New("Bot 配置已更新，请重新打开编辑")
 
 // Form 是创建和更新时的配置副本。
 type Form struct {
+	// TemplateSkillID 只允许创建独立助手时绑定随程序发布的技能，不携带工具权限。
+	TemplateSkillID string `json:"templateSkillId,omitempty"`
 	// Kind 创建后的归属类型。
 	Kind bot.Kind `json:"kind"`
 	// Name 面向用户的名称，最多 40 个 UTF-16 单元。

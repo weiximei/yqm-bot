@@ -50,6 +50,8 @@ const codexReadMode acp.SessionModeId = "read-only"
 
 // acpModel 用 Go ACP 客户端接通指定本机适配器。
 type acpModel struct {
+	// expression 仅对一次性表达强制拒绝工具或中途型号切换。
+	expression bool
 	// brand 决定固定启动环境及工作目录策略。
 	brand acpBrand
 	// openCode 表示使用工作台安装的 OpenCode，启动时附加官方 ACP 子命令。
@@ -343,6 +345,9 @@ func (m *acpModel) StreamNative(ctx context.Context, messages []ai.Text, run ai.
 	replyScope, closeReplyScope := context.WithCancel(ctx)
 	defer closeReplyScope()
 	client := &textACPClient{deliver: delta, consent: control, replyContext: replyScope, showCommands: m.agentTools && control != nil}
+	if m.expression {
+		client.expectedModel = m.model
+	}
 	var publicReply *acpPublicReply
 	if m.brand == acpClaude {
 		publicReply = &acpPublicReply{deliver: delta, cancel: closeReplyScope}
@@ -369,6 +374,9 @@ func (m *acpModel) StreamNative(ctx context.Context, messages []ai.Text, run ai.
 	}
 	options, err := m.applyOptions(startup, opened.connection, opened.session, ai.Preferences{Model: m.model, Effort: m.effort})
 	if err != nil {
+		if m.expression {
+			return "", err
+		}
 		return "", ai.ErrUpstream
 	}
 	if m.manualApproval {
@@ -398,6 +406,7 @@ func (m *acpModel) StreamNative(ctx context.Context, messages []ai.Text, run ai.
 		}
 	}
 	messages = bindSkillDirectory(messages, opened.skillRoot)
+	messages, confirmReference := ai.ApplyReference(ctx, messages)
 	prompt := conversationPrompt(messages, opened.resumed, opened.systemPrompt, client.showCommands, client.codexSkills)
 	if control != nil {
 		if err := control.Publish(ai.NativeEvent{Kind: ai.NativePromptStarted}); err != nil {
@@ -409,13 +418,23 @@ func (m *acpModel) StreamNative(ctx context.Context, messages []ai.Text, run ai.
 		prompt += "\n\n[工作台产物目录] 如果本轮生成聊天内联可视化 HTML，请把文件保存到 " + visual.Directory() + "，并在回复中使用该文件的绝对路径。"
 	}
 	result, err := promptACP(replyScope, opened.managed, opened.connection, opened.session.SessionId, prompt, images...)
+	if err == nil {
+		confirmReference()
+	}
 	client.seal()
 	closeReplyScope()
 	client.interactions.Wait()
+	// 超时、取消或输出不合格也保留厂商已提供的真实计量。
+	if value := result.Usage; m.expression && value != nil {
+		ai.RecordUsage(ctx, &ai.Usage{Input: value.InputTokens, Output: value.OutputTokens, Cached: value.CachedReadTokens})
+	}
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
 	deliveryErr := client.deliveryError()
+	if m.expression && deliveryErr != nil {
+		return "", deliveryErr
+	}
 	if errors.Is(deliveryErr, ai.ErrToolProtocol) {
 		return "", ai.ErrToolProtocol
 	}
@@ -432,7 +451,7 @@ func (m *acpModel) StreamNative(ctx context.Context, messages []ai.Text, run ai.
 			return "", err
 		}
 	}
-	if value := result.Usage; value != nil {
+	if value := result.Usage; !m.expression && value != nil {
 		ai.RecordUsage(ctx, &ai.Usage{Input: value.InputTokens, Output: value.OutputTokens, Cached: value.CachedReadTokens})
 	}
 	if client.showCommands && client.textChunks == 0 && currentACPCommand(messages, client.codexSkills) {
@@ -612,7 +631,9 @@ func promptACP(ctx, managed context.Context, connection *acp.ClientSideConnectio
 			_ = connection.Cancel(grace, acp.CancelNotification{SessionId: session})
 		}()
 		select {
-		case <-settled:
+		case outcome := <-settled:
+			// 取消后厂商仍可能返回有效账单，不恢复业务成功状态。
+			return outcome.response, ctx.Err()
 		case <-grace.Done():
 		}
 		return acp.PromptResponse{}, ctx.Err()
@@ -692,6 +713,8 @@ func (m *acpModel) sessionMetadata(persist bool) acp.Meta {
 
 // textACPClient 接收当前会话的公开正文、执行与交互事件。
 type textACPClient struct {
+	// expectedModel 非空时拒绝工具帧与不匹配的型号更新。
+	expectedModel string
 	// mu 串行化正文和终态，防止晚到事件改写已返回的正文。
 	mu sync.Mutex
 	// session 是唯一可发布正文的会话。
@@ -770,6 +793,19 @@ func (c *textACPClient) SessionUpdate(_ context.Context, n acp.SessionNotificati
 	}
 	if c.deliver == nil || c.session == "" || n.SessionId != c.session {
 		return nil
+	}
+	if c.expectedModel != "" {
+		if n.Update.ToolCall != nil || n.Update.ToolCallUpdate != nil || n.Update.Plan != nil {
+			c.failure = ai.ErrToolProtocol
+			return c.failure
+		}
+		if change := n.Update.ConfigOptionUpdate; change != nil {
+			option := selectOption(change.ConfigOptions, acp.SessionConfigOptionCategoryModel)
+			if option == nil || string(option.CurrentValue) != c.expectedModel {
+				c.failure = ai.ErrUnsupportedOption
+				return c.failure
+			}
+		}
 	}
 	if chunk := n.Update.AgentMessageChunk; chunk != nil && chunk.Content.Text != nil {
 		if chunk.Content.Text.Text != "" {

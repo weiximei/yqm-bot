@@ -33,6 +33,7 @@
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
+  --color-connected: var(--connected);
   --color-success: var(--success);
   --color-success-bg: var(--successBg);
   --color-warning: var(--warning);
@@ -89,6 +90,7 @@
   --primary-hover: #d4c2fa;
   --primary-foreground: #231a36;
   --accent: #30273e;
+  --connected: #42ed83;
   --success: #8cd9b0;
   --successBg: #20332b;
   --warning: #f2c47d;
@@ -141,6 +143,7 @@
   --primary-hover: #6543a4;
   --primary-foreground: #ffffff;
   --accent: #eee8fa;
+  --connected: #10c85b;
   --success: #147a53;
   --successBg: #e6f5ed;
   --warning: #99610b;

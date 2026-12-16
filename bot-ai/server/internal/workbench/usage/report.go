@@ -7,6 +7,7 @@ import (
 
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/ai"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/conversation"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/dialogue/feedback"
 )
 
 // UsageReportPageSize 限制一次返回的会话明细行数。
@@ -28,6 +29,10 @@ type UsageReportQuery struct {
 
 // UsageTotals 汇总筛选范围内已知的计量。
 type UsageTotals struct {
+	// Acknowledgements 是调用总数中的受理表达次数。
+	Acknowledgements int64 `json:"ack,omitempty"`
+	// Milestones 是调用总数中的阶段表达次数。
+	Milestones int64 `json:"milestone,omitempty"`
 	// Runs 是已记录的请求数。
 	Runs int64 `json:"runs"`
 	// InputTokens 是已上报的输入总量，包含已知缓存。
@@ -209,6 +214,12 @@ func addCLITotal(groups []UsageCLITotal, item usageReceipt) []UsageCLITotal {
 // add 只累加有报告的计量，空值继续表示未知。
 func (totals *UsageTotals) add(item usageReceipt) {
 	totals.Runs++
+	switch item.purpose {
+	case feedback.Ack:
+		totals.Acknowledgements++
+	case feedback.MilestonePurpose:
+		totals.Milestones++
+	}
 	if item.input != nil || item.output != nil || item.cached != nil {
 		totals.TokenReports++
 	}

@@ -36,6 +36,7 @@ export enum TestRecordingAction {
   /** 点击页面坐标。 */ Click = 'click',
   /** 填写已选中的页面控件。 */ Input = 'input',
   /** 在视口内滚动。 */ Scroll = 'scroll',
+  /** 扫描当前视口。 */ Scan = 'scan',
   /** 点选定位，不点击页面目标。 */ Pick = 'pick',
   /** 检查所选定位。 */ Inspect = 'inspect',
   /** 保存人工确认的断言。 */ Assert = 'assert',

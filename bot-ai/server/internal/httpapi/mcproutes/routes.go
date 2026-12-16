@@ -3,7 +3,11 @@ package mcproutes
 
 import (
 	"errors"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/mcpservers/gateway"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/mcpservers/policy"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/skills/contract"
 	"net/http"
+	"slices"
 
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/httpapi/internal/transport"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/mcpservers"
@@ -19,11 +23,14 @@ func Register(mux *http.ServeMux, service *mcpservers.Service) {
 	if service == nil {
 		return
 	}
+	registerCenter(mux, service)
 	mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
 		if !transport.RequireToolOrigin(w, r) {
 			return
 		}
 		items, err := service.List(r.Context())
+		// 旧版配置导出只读外部项，系统目录通过管理概览发现。
+		items = slices.DeleteFunc(items, func(server mcpservers.Server) bool { return server.Transport == mcpservers.Builtin })
 		respond(w, http.StatusOK, items, err)
 	})
 	mux.HandleFunc("GET "+path+"/overview", func(w http.ResponseWriter, r *http.Request) {
@@ -116,4 +123,85 @@ func respond(w http.ResponseWriter, success int, value any, err error) {
 	default:
 		transport.WriteError(w, http.StatusInternalServerError, "无法访问本机 MCP 设置")
 	}
+}
+
+// registerCenter 复用本机设置同源限制，确认入口只接受一次性 ID。
+func registerCenter(mux *http.ServeMux, s *mcpservers.Service) {
+	const base = "/api/v2/mcp"
+	get := func(route string, fn func(*http.Request) (any, error)) {
+		mux.HandleFunc("GET "+base+route, func(w http.ResponseWriter, r *http.Request) {
+			if !transport.RequireLocalRead(w, r) {
+				return
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			data, err := fn(r)
+			respond(w, 200, data, err)
+		})
+	}
+	get("/capabilities", func(*http.Request) (any, error) {
+		return map[string]bool{"builtin": true, "selection": true, "http": true, "stdio": true, "members": true, "calls": true}, nil
+	})
+	get("/calls", func(r *http.Request) (any, error) {
+		q := r.URL.Query()
+		return s.Gate.Calls(r.Context(), q.Get("turn"), q.Get("server"), q.Get("cursor"))
+	})
+	get("/questions", func(*http.Request) (any, error) { return s.Gate.Questions(), nil })
+	get("/servers/{id}/impact", func(r *http.Request) (any, error) {
+		id := r.PathValue("id")
+		var deps []string
+		var err error
+		if s.Impact != nil {
+			deps, err = s.Impact(r.Context(), id)
+		}
+		return map[string]any{"dependencies": deps, "active": s.Gate.Active(id)}, err
+	})
+	mux.HandleFunc("POST "+base+"/questions/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var d gateway.Decision
+		if !transport.RequireToolOrigin(w, r) || !transport.ReadJSONLimit(w, r, &d, 2<<20) {
+			return
+		}
+		if !s.Gate.Decide(r.PathValue("id"), d) {
+			respond(w, 0, nil, mcpservers.ErrConflict)
+			return
+		}
+		w.WriteHeader(204)
+	})
+	mux.HandleFunc("PUT "+base+"/servers/{id}/policy", func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			// Revision 同 v1 编辑的乐观锁。
+			Revision int64 `json:"expectedRevision"`
+			// Rules 是完整的工具授权替换集合。
+			Rules policy.Rules `json:"rules"`
+		}
+		if !read(w, r, &input) {
+			return
+		}
+		item, err := s.SavePolicy(r.Context(), r.PathValue("id"), input.Revision, input.Rules)
+		respond(w, 200, item, err)
+	})
+	mux.HandleFunc("POST "+base+"/resolve", func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			// Target 只采纳业务 ID。
+			Target contract.Target `json:"target"`
+			// Members 群聊显式接收者。
+			Members []string `json:"members"`
+			// Skill 仅以版本身份预览依赖，不替代受理时的策略核验。
+			Skill *contract.Selection `json:"skillSelection"`
+		}
+		if !read(w, r, &input) {
+			return
+		}
+		p, err := s.Preview(r.Context(), input.Target, input.Members)
+		if err == nil && input.Skill != nil {
+			if s.Requirements == nil {
+				err = mcpservers.ErrInput
+			} else {
+				p.Requirements, err = s.Requirements(r.Context(), input.Skill)
+				if err != nil {
+					err = mcpservers.ErrInput
+				}
+			}
+		}
+		respond(w, 200, p, err)
+	})
 }

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/skills/center"
 	"strconv"
 	"time"
 
@@ -67,6 +68,9 @@ func (tx catalogTransaction) insert(ctx context.Context, id, key string, form Fo
 	now := time.Now().UnixMilli()
 	_, err = tx.sql.ExecContext(ctx, `INSERT INTO bots(id,kind,name,name_key,purpose,instructions,avatar,provider,ai_connection_id,directory,members,create_time,update_time,activity)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, form.Kind, form.Name, key, form.Purpose, form.Instructions, form.Avatar, form.Provider, form.ConnectionID, form.Directory, string(members), now, now, now)
+	if err == nil && form.TemplateSkillID != "" {
+		return center.BindTemplate(ctx, tx.sql, id, form.TemplateSkillID)
+	}
 	return err
 }
 

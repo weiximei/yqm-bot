@@ -42,6 +42,7 @@ const props = defineProps<{
   /** 主对话是否选中。 */ mainSelected: boolean
   /** 是否已读取可编辑配置。 */ mainEditable: boolean
   /** 最新主对话消息摘要，空时无预览。 */ mainPreview: string
+  /** 主会话有未读的每日消息。 */ dailyUnread: boolean
   /** 首次加载中。 */ loading: boolean
   /** 持久化操作进行中。 */ busy: boolean
   /** 读取错误，空串表示成功。 */ error: string
@@ -204,6 +205,7 @@ watch([search, unreadOnly, kindFilter, providerFilter], ([query, unreadOnly, kin
       :selected="mainSelected"
       :editable="mainEditable"
       :preview="mainPreview"
+      :unread="dailyUnread"
       @select="emit('mainSelect')"
       @rename="emit('mainRename')"
     />

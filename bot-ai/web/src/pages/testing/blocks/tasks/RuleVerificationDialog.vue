@@ -10,6 +10,7 @@ import {
   TestAction,
   TestPhase,
   type TestAsset,
+  type FlowAssertion,
   type TestRequirement
 } from '@/services/testing-types'
 import { actionLabel, lastVersion } from '../../presentation'
@@ -40,9 +41,41 @@ const error = ref('')
 const lifetime = new AbortController()
 onScopeDispose(() => lifetime.abort())
 /** 可人工选择的同项目用例。 */
-const cases = computed(() => props.assets.filter(({ kind }) => kind === AssetKind.Case))
+const cases = computed(() =>
+  props.assets.filter(({ kind }) => kind === AssetKind.Case || kind === AssetKind.Flow)
+)
 /** 当前资产及其可编辑、已发布内容。 */
 const asset = computed(() => cases.value.find(({ id }) => id === assetId.value))
+/** 服务已展开并核对过的编排候选。 */
+const options = ref<FlowAssertion[]>([])
+/** 一次核对同一个成员的多条断言。 */
+const member = ref('')
+/** 当前成员可用的断言集合。 */
+const available = computed(() => options.value.filter((row) => row.memberId === member.value))
+watch([assetId, () => props.rule], async (_value, _old, cleanup) => {
+  options.value = []
+  member.value = ''
+  const current = asset.value
+  if (!props.rule || current?.kind !== AssetKind.Flow) return
+  version.value = 0
+  steps.value = []
+  const controller = new AbortController()
+  cleanup(() => controller.abort())
+  try {
+    const rows = await testing.flowAssertions(current, controller.signal)
+    if (controller.signal.aborted) return
+    options.value = rows
+    member.value = rows[0]?.memberId ?? ''
+    const saved = props.rule?.verification
+    if (saved?.memberId && saved.digest === rows[0]?.digest) {
+      member.value = saved.memberId
+      steps.value = [...saved.steps]
+    }
+  } catch (reason) {
+    if (!controller.signal.aborted)
+      error.value = reason instanceof Error ? reason.message : '无法核对编排'
+  }
+})
 /** 与 Go 执行顺序一致的候选断言坐标。 */
 const assertions = computed(() => {
   const definition = version.value
@@ -117,6 +150,8 @@ async function submit(): Promise<void> {
       rule.id,
       {
         assetId: selected.id,
+        memberId: member.value || undefined,
+        digest: available.value[0]?.digest,
         version: version.value,
         revision: version.value ? 0 : selected.revision,
         ruleRevision: rule.coverageRevision,
@@ -144,11 +179,33 @@ async function submit(): Promise<void> {
           >用例<select v-model="assetId" class="testing-select" @change="chooseAsset">
             <option value="" disabled>选择覆盖本规则的用例</option>
             <option v-for="item in cases" :key="item.id" :value="item.id">
-              {{ item.draft.name }}
+              {{ item.kind === AssetKind.Flow ? '编排 · ' : '' }}{{ item.draft.name }}
             </option>
           </select></label
         >
-        <label v-if="asset" class="testing-field"
+        <template v-if="asset?.kind === AssetKind.Flow">
+          <label class="testing-field"
+            >验证环节<select v-model="member" class="testing-select" @change="steps = []">
+              <option
+                v-for="row in options.filter(
+                  (v, i) => options.findIndex((o) => o.memberId === v.memberId) === i
+                )"
+                :key="row.memberId"
+                :value="row.memberId"
+              >
+                {{ row.memberId }} · {{ row.memberName }}
+              </option>
+            </select></label
+          >
+          <p v-if="!options.length" class="testing-muted">尚无可核对的流程断言</p>
+          <label v-for="row in available" :key="row.index" class="flex gap-2"
+            ><Checkbox
+              :model-value="steps.includes(row.index)"
+              @update:model-value="choose(row.index, $event === true)"
+            />{{ row.assertionId || row.index + 1 }} · {{ row.name }}</label
+          >
+        </template>
+        <label v-else-if="asset" class="testing-field"
           >用例版本<select v-model="version" class="testing-select" @change="steps = []">
             <option :value="0">当前草稿 · 修订 {{ asset.revision }}</option>
             <option v-for="item in asset.versions" :key="item.number" :value="item.number">
@@ -156,7 +213,7 @@ async function submit(): Promise<void> {
             </option>
           </select></label
         >
-        <fieldset class="grid gap-2 rounded-md border p-3">
+        <fieldset v-if="asset?.kind !== AssetKind.Flow" class="grid gap-2 rounded-md border p-3">
           <legend class="px-1 text-sm">验证步骤</legend>
           <p v-if="!assertions.length" class="testing-muted">
             此版本没有可用于验收的断言，请在用例编辑器添加。

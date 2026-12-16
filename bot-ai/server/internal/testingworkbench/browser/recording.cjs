@@ -1,6 +1,6 @@
 /** 平台浏览器的固定控制与观测，接收工作台正常操作，不接收用户脚本。 */
 const RecordingState = Object.freeze({ Login: 'awaiting_login', Active: 'recording', Paused: 'paused', Complete: 'completed', Failed: 'failed' })
-const RecordingAction = Object.freeze({ Navigate: 'navigate', Click: 'click', Input: 'input', Scroll: 'scroll', Pick: 'pick', Inspect: 'inspect', Assert: 'assert', Pause: 'pause', Resume: 'resume', Credential: 'credential', Login: 'confirm_login', Finish: 'finish' })
+const RecordingAction = Object.freeze({ Navigate: 'navigate', Click: 'click', Input: 'input', Scroll: 'scroll', Scan: 'scan', Pick: 'pick', Inspect: 'inspect', Assert: 'assert', Pause: 'pause', Resume: 'resume', Credential: 'credential', Login: 'confirm_login', Finish: 'finish' })
 const editables = 'input, textarea, select, [contenteditable=true]'
 const passwords = 'input[type=password], input[autocomplete=current-password], input[autocomplete=one-time-code]'
 
@@ -67,7 +67,7 @@ async function inspectPoint(page, x, y, pickText) {
         const tag = node.tagName
         const label = short([...(node.labels || [])].map((item) => item.textContent).join(' '))
         const named = short((node.getAttribute('aria-labelledby') || '').split(/\s+/).map((id) => document.getElementById(id)?.textContent || '').join(' ')) || short(node.getAttribute('aria-label'))
-        const text = short(node.textContent)
+        const text = node.matches('textarea, input, [contenteditable=true]') ? '' : short(node.innerText)
         const type = node.getAttribute('type')?.toLowerCase() || 'text'
         const inputRole = ({ search: 'searchbox', checkbox: 'checkbox', radio: 'radio', button: 'button', submit: 'button' })[type] || 'textbox'
         return {
@@ -110,11 +110,21 @@ async function inspectPoint(page, x, y, pickText) {
   }
 }
 
-/** 推荐语义定位，并保留全页和命名区域选项以便解释多匹配。 */
-async function pointTargets(page, x, y, action, pickText, boundPath) {
+/** 推荐语义定位，并保留全页和命名区域选项以便解释多匹配。
+ * @param {object} page 当前受控页面。
+ * @param {number} x 视口横向坐标。
+ * @param {number} y 视口纵向坐标。
+ * @param {string} action 计划核对的操作。
+ * @param {boolean} pickText 是否仅选择命中的文字。
+ * @param {string} boundPath 绑定的同源相对路径。
+ * @param {number} deadline 扫描截止毫秒时间戳，点选不共享扫描预算。
+ * @returns {Promise<object>} 候选与可操作性诊断，敏感控件不带定位。
+ */
+async function pointTargets(page, x, y, action, pickText, boundPath, deadline = Infinity) {
   const point = await inspectPoint(page, x, y, pickText)
   if (!point) return { targets: [], editable: false, secret: false }
   const { target, scopes, frames } = point
+  if (target.secret) return { targets: [], editable: target.editable, secret: true }
   const candidates = []
   if (target.label && target.editable) candidates.push({ locator: LocatorKind.Label, target: target.label })
   if (target.role && target.name && ['alert', 'button', 'cell', 'checkbox', 'combobox', 'dialog', 'form', 'group', 'heading', 'link', 'list', 'listitem', 'main', 'menuitem', 'navigation', 'option', 'radio', 'region', 'row', 'searchbox', 'status', 'tab', 'table', 'textbox'].includes(target.role)) {
@@ -122,7 +132,11 @@ async function pointTargets(page, x, y, action, pickText, boundPath) {
   }
   if (target.placeholder) candidates.push({ locator: LocatorKind.Placeholder, target: target.placeholder })
   if (target.text && !target.editable) candidates.push({ locator: LocatorKind.Text, target: target.text })
-  if (target.testId) candidates.push({ locator: LocatorKind.TestID, target: target.testId })
+  if (target.testId) {
+    const fixed = { locator: LocatorKind.TestID, target: target.testId }
+    if (Number.isFinite(deadline)) candidates.unshift(fixed)
+    else candidates.push(fixed)
+  }
   const locations = [{}]
   for (const scope of scopes) {
     if (scope.role && scope.name) locations.push({ scope: scope.name, scopeLocator: LocatorKind.Role, scopeRole: scope.role })
@@ -131,12 +145,43 @@ async function pointTargets(page, x, y, action, pickText, boundPath) {
   const targets = []
   for (const candidate of candidates.slice(0, 4)) {
     for (const scope of locations.slice(0, 3)) {
+      if (Date.now() >= deadline) return { targets: [], editable: target.editable, secret: target.secret }
       const step = { name: candidate.target, phase: 'verify', action: target.editable && !pickText ? Action.Fill : action, value: '', output: '', scope: '', ...candidate, ...scope, frames, pagePath: boundPath }
       const diagnostic = await diagnose(page, step)
       targets.push({ step, diagnostic })
     }
   }
-  return { targets, editable: target.editable, secret: target.secret }
+  return { targets: target.secret ? [] : targets, editable: target.editable, secret: target.secret }
+}
+
+/** 采集当前视口和可见同源框架内的控件中心，点选逻辑随后复核遮挡和实际命中。
+ * @param {object} page 受控页面。
+ * @param {number} deadline 截止时间戳，毫秒。
+ * @returns {Promise<object[]>} 最多 81 个坐标，末项仅用于提示截断。
+ */
+async function scanPoints(page, deadline) {
+  const points = []
+  const viewport = page.viewportSize() ?? await page.evaluate(() => ({ width: innerWidth, height: innerHeight }))
+  for (const frame of page.frames().slice(0, 24)) {
+    if (points.length > 80 || Date.now() >= deadline) break
+    if (!URL.canParse(frame.url()) || new URL(frame.url()).origin !== new URL(page.url()).origin) continue
+    let offset = { x: 0, y: 0 }
+    if (frame !== page.mainFrame()) {
+      const handle = await frame.frameElement()
+      try { offset = await handle.boundingBox() } finally { await handle.dispose() }
+      if (!offset) continue
+    }
+    const visible = await frame.locator('button, a[href], input:not([type=password]), textarea, select, [role], [data-testid]').evaluateAll((nodes) =>
+      nodes.slice(0, 400).filter((node) => node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && !node.isContentEditable)
+        .map((node) => node.getBoundingClientRect()).map(({ left, top, width, height }) => ({ x: left + width / 2, y: top + height / 2 }))
+        .filter(({ x, y }) => x >= 0 && y >= 0 && x < innerWidth && y < innerHeight).slice(0, 81))
+    for (const point of visible) {
+      const x = point.x + offset.x, y = point.y + offset.y
+      if (x >= 0 && y >= 0 && x < viewport.width && y < viewport.height) points.push({ x, y })
+      if (points.length > 80) break
+    }
+  }
+  return points
 }
 
 /** 启动与工作台绑定的 Chromium，并按顺序处理有界的鼠标或输入操作。 */
@@ -213,6 +258,41 @@ async function recordBrowser(input) {
       if (new URL(page.url()).origin !== base.origin) throw new Error('当前标签页已离开配置环境，请重试')
       if (state === RecordingState.Login && [RecordingAction.Assert, RecordingAction.Pause, RecordingAction.Resume, RecordingAction.Finish].includes(action)) throw new Error('请先完成正常登录')
       switch (action) {
+        case RecordingAction.Scan: {
+          if (state === RecordingState.Login || await needsInteractiveLogin(page)) throw new Error('请先完成正常登录')
+          targets = []
+          const deadline = Date.now() + 15000
+          const url = page.url()
+          const points = await scanPoints(page, deadline)
+          const seen = new Set()
+          const collected = []
+          for (const point of points.slice(0, 80)) {
+            if (Date.now() >= deadline) break
+            const hit = await pointTargets(page, point.x, point.y, Action.Click, false, '', deadline)
+            if (url !== page.url()) throw new Error('扫描时页面发生跳转，请重新核对')
+            if (hit.secret) continue
+            const eligible = hit.targets.filter(({ step, diagnostic }) => diagnostic.actionable && diagnostic.count === 1 &&
+              !/[@{}]|\d{4}|密码|验证码|token|secret|password/i.test([step.target, step.scope, ...step.frames].join(' ')))
+            const item = eligible[0]
+            if (!item) continue
+            const key = JSON.stringify(item.step)
+            if (seen.has(key)) continue
+            seen.add(key)
+            // 在浏览器内验证候选确实指向同一节点，禁止以命名相近替代真实匹配。
+            const primary = await locateOn(page, item.step, new Map())
+            item.alternatives = []
+            for (const { step } of eligible.slice(1)) {
+              if (step.scope !== item.step.scope || step.scopeLocator !== item.step.scopeLocator || step.scopeRole !== item.step.scopeRole) continue
+              const other = await locateOn(page, step, new Map())
+              if (await primary.and(other).count() === 1) item.alternatives.push(step.locator === LocatorKind.Role
+                ? { type: step.locator, name: step.target, role: step.role } : { type: step.locator, value: step.target })
+            }
+            collected.push(item)
+          }
+          if (points.length > 80 || Date.now() >= deadline) error = '扫描已截断，最多 80 项或 15 秒'
+          targets = collected
+          break
+        }
         case RecordingAction.Navigate: {
           const result = await page.goto(targetURL(text, base).href, { waitUntil: 'domcontentloaded', timeout })
           if (!result?.ok() && ![401, 403].includes(result?.status())) throw new Error('无法打开所选站内页面')
@@ -229,6 +309,7 @@ async function recordBrowser(input) {
           targets = described.targets
           const preferred = targets.find((item) => item.diagnostic.actionable) || targets[0]
           if (!picking) {
+            if (state !== RecordingState.Login && targets.length && !targets.some((item) => item.diagnostic.actionable && item.diagnostic.count===1)) throw new Error('目标不唯一或不可操作，请先点选并限定区域')
             await page.mouse.click(x, y)
             selected = described.editable ? { step: preferred?.step, secret: described.secret } : undefined
             if (!described.editable && !described.secret && preferred) record({ ...preferred.step, name: '点击 ' + preferred.step.target })

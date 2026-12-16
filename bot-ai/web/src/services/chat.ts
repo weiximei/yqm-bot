@@ -1,3 +1,7 @@
+import type { McpSelection } from '@/services/mcp-center'
+import type { SkillSelection } from '@/services/skill-center'
+import { feedbackHeaders } from './feedback-model'
+import { parsePending, type PendingFeedback } from './native-feedback'
 import { AiProvider, BotAvatarKind, BotTurnState } from '@/pages/bot/types'
 import type { AgentUpload } from './agent-attachments'
 import type { AgentPermissionMode } from './agent'
@@ -114,6 +118,8 @@ export type ChatEvent =
       /** 本轮回复位置已保存。 */ kind: ChatEventKind.Started
       /** 已校验的会话 ID。 */ conversationId: string
       /** Go 确认的 Agent 会话标题，Bot 或旧版服务省略。 */ conversationTitle?: string
+      /** 通过 v2 有序事件补读的回执身份。 */ feedback?: PendingFeedback
+      /** 服务已保存的任务回执，简单问答可省略。 */ acknowledgement?: string
       /** Go 落库的正文，群聊包含实际 @ 名称或 @全员。 */ userText: string
       /** 重新分配复用的原始用户消息。 */ sourceId?: string
       /** 重新分配原消息的历史位置。 */ sourceSequence?: number
@@ -151,6 +157,9 @@ export type ChatEvent =
 
 /** 浏览器提交的对话输入；Go 确认权限和归属。 */
 export interface ChatInput {
+  /** 当前明确选择的技能版本，旧请求省略。 */ skillSelection?: SkillSelection
+  /** 本轮工具范围。 */ mcpSelection?: McpSelection
+
   /** 明确使用的独立工作区，默认沿用当前任务。 */ worktreeId?: string
   /** 是否要求独立助手生成待用户确认的结果。 */ resultRequested?: boolean
   /** 当前用户明确选择的已配置连接。 */ runtime?: {
@@ -306,6 +315,11 @@ function parseEvent(line: string): ChatEvent {
       conversationId: value.conversationId,
       conversationTitle,
       userText: value.userText,
+      feedback: parsePending('feedback' in value ? value.feedback : undefined),
+      acknowledgement:
+        'acknowledgement' in value && typeof value.acknowledgement === 'string'
+          ? value.acknowledgement
+          : undefined,
       speaker,
       firstSequence,
       retryOf: 'retryOf' in value && typeof value.retryOf === 'string' ? value.retryOf : undefined,
@@ -408,7 +422,7 @@ export async function sendChat(
         ? 8
         : Math.max(1, input.memberIds?.length ?? 0)
   return postChatStream(
-    '/api/v1/bots/' + encodeURIComponent(botId) + '/chat',
+    '/api/v2/bots/' + encodeURIComponent(botId) + '/chat',
     input,
     signal,
     onEvent,
@@ -431,6 +445,8 @@ export async function sendChat(
 export async function sendAgentTurn(
   sessionId: string,
   input: {
+    /** 当前明确选择的技能版本，旧请求省略。 */ skillSelection?: SkillSelection
+    /** 本轮工具范围。 */ mcpSelection?: McpSelection
     /** 浏览器生成的幂等轮次 UUID。 */
     id: string
     /** 本轮原始任务正文。 */
@@ -450,7 +466,7 @@ export async function sendAgentTurn(
   onEvent: (event: ChatEvent) => void
 ): Promise<BotTurnState> {
   return postChatStream(
-    '/api/v1/agent/sessions/' + encodeURIComponent(sessionId) + '/turns',
+    '/api/v2/agent/sessions/' + encodeURIComponent(sessionId) + '/turns',
     input,
     signal,
     onEvent,
@@ -485,7 +501,11 @@ export async function postChatStream(
   const response = await fetch(url, {
     method: 'POST',
     cache: 'no-store',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/x-ndjson',
+      ...(url.startsWith('/api/v2/') ? feedbackHeaders() : {})
+    },
     body: JSON.stringify(input),
     signal: AbortSignal.any([
       signal,

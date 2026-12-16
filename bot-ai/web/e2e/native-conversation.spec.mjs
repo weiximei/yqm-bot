@@ -46,3 +46,25 @@ test('工作台只提供 CLI，Go 拒绝新增旧方式的连接', async ({ page
   await expect(mode).toBeDisabled()
   await expect(settings.getByLabel('CLI 可执行文件')).toBeVisible()
 })
+
+test('原生 Bot 在工作流中保存受理和真实交付，刷新不会重复写入', async ({ workbench }) => {
+  const owner = await workbench.createBot('回执测试', 'codex')
+  const id = randomUUID()
+  const response = await fetch(workbench.url + '/api/v2/bots/' + owner + '/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id, text: '帮我整理一下这段说明' })
+  })
+  expect(response.status).toBe(200)
+  const [first] = (await response.text())
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line))
+  expect(first.acknowledgement).toContain('梳理')
+  const path = '/api/v2/conversations/bot:' + owner + ':' + first.conversationId + '/snapshot'
+  const snapshot = await workbench.get(path)
+  expect(snapshot.tasks[0]).toMatchObject({ taskId: id, phase: 'succeeded' })
+  expect(snapshot.messages.map((m) => m.kind)).toEqual(['user', 'ack', 'final'])
+  await workbench.restart()
+  expect((await workbench.get(path)).messages).toEqual(snapshot.messages)
+})

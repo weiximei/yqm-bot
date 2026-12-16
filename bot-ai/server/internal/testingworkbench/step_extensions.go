@@ -27,6 +27,9 @@ func stepVariableFields(step Step) []string {
 		return []string{step.Value, step.PagePath}
 	}
 	fields := append([]string{step.Target, step.Scope, step.PagePath}, step.Frames...)
+	for _, candidate := range step.Alternatives {
+		fields = append(fields, candidate.Value+candidate.Name)
+	}
 	switch step.Action {
 	case Fill, SelectOption, TextEquals, ValueEquals, AttributeEquals, Press:
 		fields = append(fields, step.Value)

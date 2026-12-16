@@ -4,6 +4,8 @@ import (
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/ai"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/bot"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/conversation"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/mcpservers/policy"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/skills/contract"
 )
 
 // ChatAudience 表示由 Go 解析的群聊受众，空串沿用单聊或指定成员。
@@ -18,6 +20,12 @@ const (
 
 // TurnInput 是 Web 发送的单聊或明确选择回复对象的群聊请求。
 type TurnInput struct {
+	// SkillSelection 仅接收用户选择的版本，旧客户端省略。
+	SkillSelection *contract.Selection `json:"skillSelection,omitempty"`
+	// MCPSelection 为用户本轮选择的工具子集，不包含任何凭据。
+	MCPSelection *policy.Selection `json:"mcpSelection,omitempty"`
+	// Dispatched 仅内部派发可置位，禁止再次解析拼装后的输入。
+	Dispatched bool `json:"-"`
 	// ID 是浏览器本次发送生成的幂等 UUID v4。
 	ID string `json:"id"`
 	// ConversationID 是打开的会话，空串由 Go 选择或创建默认会话。

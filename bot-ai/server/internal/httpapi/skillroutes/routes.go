@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/skills/center"
 	"net/http"
 	"path"
 	"strings"
@@ -43,9 +44,14 @@ type fileView struct {
 // Register 接入已初始化的数据根和 Agent 文本策略。模型为空时只提供文件管理。
 //
 //	skillroutes.Register(mux, skills.New(dataDir), streams, agents.StreamDraft)
-func Register(mux *http.ServeMux, library *skills.Library, streams *conversation.TurnStreams, model authoring.StreamModel) {
+func Register(mux *http.ServeMux, library *skills.Library, streams *conversation.TurnStreams, model authoring.StreamModel, centers ...*center.Service) {
 	if library == nil {
 		return
+	}
+	edit, remove := library.Edit, library.Delete
+	if len(centers) > 0 && centers[0] != nil {
+		registerCenter(mux, centers[0])
+		edit, remove = centers[0].Edit, centers[0].Delete
 	}
 	mux.HandleFunc("GET "+endpoint, func(w http.ResponseWriter, r *http.Request) {
 		if !transport.RequireLocalRead(w, r) {
@@ -110,14 +116,14 @@ func Register(mux *http.ServeMux, library *skills.Library, streams *conversation
 		if !read(w, r, &input, 2<<20) {
 			return
 		}
-		respond(w, http.StatusNoContent, nil, library.Edit(r.Context(), r.PathValue("id"), input.Revision, input.Text))
+		respond(w, http.StatusNoContent, nil, edit(r.Context(), r.PathValue("id"), input.Revision, input.Text))
 	})
 	mux.HandleFunc("DELETE "+endpoint+"/{id}", func(w http.ResponseWriter, r *http.Request) {
 		var input change
 		if !read(w, r, &input, 4096) {
 			return
 		}
-		respond(w, http.StatusNoContent, nil, library.Delete(r.Context(), r.PathValue("id"), input.Revision))
+		respond(w, http.StatusNoContent, nil, remove(r.Context(), r.PathValue("id"), input.Revision))
 	})
 	if model != nil && streams != nil {
 		mux.HandleFunc("POST "+endpoint+"/author/{task}", func(w http.ResponseWriter, r *http.Request) {

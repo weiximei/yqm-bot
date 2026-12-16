@@ -240,3 +240,24 @@ textarea.bot-form-control {
     display: none;
   }
 }
+
+/* 群聊与主对话共用 @ 候选浮层，定位到各自输入卡片。 */
+.bot-composer-surface:has(.bot-member-picker) {
+  border-color: var(--primary);
+  box-shadow: none;
+}
+.bot-member-picker {
+  position: absolute;
+  z-index: 10;
+  bottom: calc(100% + 8px);
+  inset-inline: -1px;
+  display: flex;
+  flex-direction: column;
+  max-height: min(300px, 54dvh);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  color: var(--popover-foreground);
+  background: var(--popover);
+  box-shadow: var(--navigation-shadow);
+}

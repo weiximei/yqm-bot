@@ -124,5 +124,27 @@
       "members": [],
       "version": 0
     }
+  },
+  {
+    "id": "a77b168b-929f-490b-9861-3cba39fd7f68",
+    "skillId": "1bce7bb9-083d-49ef-8e17-fc34c2de2231",
+    "category": "coding",
+    "description": "关联测试项目，生成用例并在用户确认后执行验收",
+    "abilities": [
+      "复用用例并起草 YAML",
+      "核对部署和影响范围",
+      "跟踪真实报告和复测"
+    ],
+    "configuration": {
+      "name": "AI 测试工程师",
+      "purpose": "自动化测试与回归验收",
+      "instructions": "使用系统内置 AI 自动化测试技能。先核对项目、环境和授权，只提交运行预览，由用户在原消息确认，按真实报告说明结果。缺少能力时请用户在设置的 MCP 服务器授权。",
+      "avatar": "builder",
+      "provider": "codex",
+      "directory": "",
+      "kind": "assistant",
+      "members": [],
+      "version": 0
+    }
   }
 ]

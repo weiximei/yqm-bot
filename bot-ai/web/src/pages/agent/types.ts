@@ -1,3 +1,4 @@
+import type { PendingFeedback } from '@/services/native-feedback'
 import type { BotTurnState } from '@/pages/bot/types'
 import type { NativeCardState } from '@/services/native-conversation'
 
@@ -21,10 +22,12 @@ export enum AgentProjectAction {
 }
 /** Agent 会话的浏览器流状态，各会话单独接收和结算。 */
 export interface AgentLiveTurn {
+  /** 尚未收到第一段正文时可补读的消息引用。 */ feedback?: PendingFeedback
   /** 本轮稳定 UUID。 */ id: string
   /** 当前已发送的任务正文。 */ request: string
   /** 已收到的公开正文增量。 */ reply: string
   /** Go 是否已受理。 */ accepted: boolean
+  /** 受理后等待具体结果期间显示的服务回执。 */ acknowledgement?: string
   /** ACP 是否已完成连接并提交任务。 */ promptStarted: boolean
   /** 浏览器提交任务的 Unix 毫秒。 */ startedAt: number
   /** 用户已请求停止，等待 Go 结算。 */ stopping: boolean

@@ -204,6 +204,7 @@ export interface BotView {
 
 /** 新建或编辑的配置数据；版本用于检测过期提交。 */
 export interface BotConfiguration {
+  /** 仅新建助手时可指定随程序交付的默认技能。 */ templateSkillId?: string
   /** 类型，编辑时保持不变。 */ kind: BotKind
   /** 显示名称。 */ name: string
   /** 用途说明。 */ purpose: string
@@ -246,6 +247,7 @@ export enum BotTemplateCategory {
 
 /** 本机服务发布的内置模板。 */
 export interface BotTemplate {
+  /** 创建成功后绑定的官方技能 ID，不含授权。 */ skillId?: string
   /** 模板身份。 */ id: string
   /** 业务分类。 */ category: BotTemplateCategory
   /** 简述。 */ description: string

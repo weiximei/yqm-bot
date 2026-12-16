@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/mcpservers/gateway"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/mcpservers/policy"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/skills/contract"
 	"slices"
 	"strings"
 	"time"
@@ -13,8 +16,11 @@ import (
 	terminalhistory "git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/ai/terminal/history"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/aiprofile"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/conversation"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/memory"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/skills/center"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/storage"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/workbench/workspace"
+
 	"github.com/google/uuid"
 )
 
@@ -133,7 +139,10 @@ func (tx transaction) insertTurn(ctx context.Context, session Session, input Inp
 	_, err := tx.sql.ExecContext(ctx, `INSERT INTO agent_turns(id,session_id,request,state,deadline,provider,model,directory,create_time,update_time,usage_cli)
   VALUES(?,?,?,?,?,?,?,?,?,?,?)`, input.ID, session.ID, input.Text, conversation.TurnRunning, deadline,
 		session.Provider, model, directory, now, now, aiprofile.UsageCatalogID(session.Provider, session.ConnectionID))
-	return err
+	if err != nil {
+		return err
+	}
+	return memory.RegisterSource(ctx, tx.sql, memory.Target{Agent: true, Turn: input.ID, Session: session.ID, Workspace: session.WorkspaceID, Directory: directory, Disabled: input.Dispatched}, input.Text, now)
 }
 
 // updateTitle 保存 Service 为首轮用户任务生成的标签标题。
@@ -444,4 +453,14 @@ func (tx transaction) hasTerminalInput(ctx context.Context, sessionID, turnID st
 	var found bool
 	err := tx.sql.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agent_turns WHERE id=? AND session_id=?)`, turnID, sessionID).Scan(&found)
 	return found, err
+}
+
+// registerSkill 在本轮事务提交时一并登记实际接收者和版本。
+func (tx transaction) registerSkill(ctx context.Context, a *center.Attempt) error {
+	return center.Register(ctx, tx.sql, a)
+}
+
+// registerMCP 与本轮受理同事务写入已选项。
+func (tx transaction) registerMCP(ctx context.Context, turn string, t contract.Target, sel *policy.Selection) error {
+	return gateway.Register(ctx, tx.sql, turn, t, sel)
 }

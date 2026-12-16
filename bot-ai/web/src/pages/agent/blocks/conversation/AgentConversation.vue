@@ -1,5 +1,10 @@
 <script setup lang="ts">
 /** Agent 私有消息区。展示公开执行过程和实际待回答的原生问题。项目文件通过事件交给页面预览。 */
+import { InsightSession } from '@/services/insights'
+import ProjectInbox from '@/components/business/memory/ProjectInbox.vue'
+import { useTurnCounts } from '@/components/business/memory/useInsights'
+import TurnMemory from '@/components/business/memory/TurnMemory.vue'
+import McpRecords from '@/components/business/conversation/McpRecords.vue'
 import { computed } from 'vue'
 import { FileText } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
@@ -29,6 +34,12 @@ const props = defineProps<{
   /** 当前浏览器的流式回复。 */ live?: AgentLiveTurn
   /** 项目可查看明确引用的相对文本文件。 */ project: boolean
 }>()
+/** 只在前台按历史页批量核对已结算轮次。 */
+const memoryCounts = useTurnCounts(
+  InsightSession.AgentSession,
+  () => (props.project && props.active && !props.session.archived ? props.session.id : ''),
+  () => props.turns.filter((v) => v.id !== props.live?.id).map((v) => v.id)
+)
 /** 项目文件操作由父页面负责。 */
 const emit = defineEmits<{
   /** 用户选择查看某个相对项目文件。 */ artifact: [path: string]
@@ -37,7 +48,11 @@ const emit = defineEmits<{
 /** 显示实际受理及连接反馈，收到工具动作后即使还没有正文也进入处理阶段。 */
 const phase = computed(() => agentRunPhase(props.live))
 /** 当前 Agent 会话按原消息索引的运行提案与读取状态。 */
-const { runs, stale } = useConversationRuns(
+const {
+  runs,
+  stale,
+  updated: testingUpdated
+} = useConversationRuns(
   TestSource.Agent,
   () => props.session.id,
   () => props.active
@@ -46,6 +61,13 @@ const { runs, stale } = useConversationRuns(
 
 <template>
   <div class="grid gap-4">
+    <ProjectInbox
+      v-if="project && active && !session.archived"
+      :key="session.id"
+      :kind="InsightSession.AgentSession"
+      :session="session.id"
+      :revision="turns.at(-1)?.id"
+    />
     <article
       v-for="item in turns.filter((entry) => entry.id !== live?.id)"
       :key="item.id"
@@ -54,13 +76,22 @@ const { runs, stale } = useConversationRuns(
       class="grid gap-4"
     >
       <p class="agent-message-request">{{ item.request }}</p>
-      <template v-for="proposal in [runs.get(item.id)]" :key="proposal?.id">
+      <McpRecords :turn="item.id" />
+      <TurnMemory
+        v-if="project && active && !session.archived"
+        :session="session.id"
+        :kind="InsightSession.AgentSession"
+        :turn="item.id"
+        :count="memoryCounts[item.id] ?? 0"
+      />
+      <template v-for="proposal in runs.get(item.id)" :key="proposal?.id">
         <ConversationRunCard
           v-if="proposal"
           :kind="TestSource.Agent"
           :session-id="session.id"
           :proposal="proposal"
           :stale="stale"
+          :updated="testingUpdated"
         />
       </template>
       <div
@@ -142,19 +173,33 @@ const { runs, stale } = useConversationRuns(
     </article>
     <article v-if="live" :id="'agent-testing-source-' + live.id" tabindex="-1" class="grid gap-4">
       <p class="agent-message-request">{{ live.request }}</p>
-      <template v-for="proposal in [runs.get(live.id)]" :key="proposal?.id">
+      <template v-for="proposal in runs.get(live.id)" :key="proposal?.id">
         <ConversationRunCard
           v-if="proposal"
           :kind="TestSource.Agent"
           :session-id="session.id"
           :proposal="proposal"
           :stale="stale"
+          :updated="testingUpdated"
         />
       </template>
       <div class="grid min-w-0 grid-cols-[24px_minmax(0,1fr)] items-start gap-4">
         <AgentBrand :provider="session.provider" :name="label" :size="22" />
         <div class="grid min-w-0 gap-2">
           <span class="text-xs text-muted-foreground">{{ label }}</span>
+          <p
+            v-if="
+              live.acknowledgement &&
+              !live.reply &&
+              !live.state &&
+              !live.stopping &&
+              !live.native?.question
+            "
+            role="status"
+            class="text-sm text-muted-foreground"
+          >
+            {{ live.acknowledgement }}
+          </p>
           <AgentRunStatus v-if="phase" :phase="phase" :started-at="live.startedAt" />
           <CliExecutionPlan :entries="live.native?.plan" />
           <CliSessionNotices :notices="live.native?.notices" />

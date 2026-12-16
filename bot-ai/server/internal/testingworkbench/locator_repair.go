@@ -89,7 +89,7 @@ func (j *locatorRepairJob) capture(run Run, result StepResult, candidates []stri
 	}
 	batch := run.Batches[result.Batch]
 	step := batch.Steps[result.Index]
-	if batch.Script != nil || batch.AssetID == "" || !identifier.MatchString(step.Target) ||
+	if step.Element != "" || batch.Script != nil || batch.AssetID == "" || !identifier.MatchString(step.Target) ||
 		(step.Locator != "" && step.Locator != TestID) {
 		return
 	}

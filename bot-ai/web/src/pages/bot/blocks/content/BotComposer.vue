@@ -11,6 +11,7 @@ import ConversationActionsMenu from '@/components/business/conversation/Conversa
 import {
   attachmentAction,
   ConversationActionId,
+  type McpMenu,
   type ConversationAction
 } from '@/components/business/conversation/conversation-actions'
 import ConversationFileCard from '@/components/business/conversation/ConversationFileCard.vue'
@@ -52,6 +53,7 @@ const attachments = defineModel<File[]>('attachments', { required: true })
 const resultRequested = defineModel<boolean>('resultRequested', { required: true })
 /** 是否允许发送由当前会话与上一个请求状态决定。 */
 const props = defineProps<{
+  /** 当前接收者的 MCP 菜单，未确定目标时省略。 */ mcpMenu?: McpMenu
   /** 当前消息继续使用的独立任务名称。 */ worktree?: string
   /** 历史正在读取或错误尚未恢复时禁止发送。 */ disabled: boolean
   /** 请求生成中，防止重复提交。 */ busy: boolean
@@ -593,6 +595,7 @@ async function submitFromInput(): Promise<void> {
         @browse="fileInput?.click()"
       >
         <CliCommandMenu
+          :mcp-menu="mcpMenu"
           v-model="draft"
           :connection="commandConnection"
           :commands="commands"
@@ -809,25 +812,3 @@ async function submitFromInput(): Promise<void> {
     </p>
   </form>
 </template>
-
-<style scoped>
-.bot-composer-surface:has(.bot-member-picker) {
-  border-color: var(--primary);
-  box-shadow: none;
-}
-.bot-member-picker {
-  position: absolute;
-  z-index: 10;
-  bottom: calc(100% + 8px);
-  inset-inline: -1px;
-  display: flex;
-  flex-direction: column;
-  max-height: min(300px, 54dvh);
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  color: var(--popover-foreground);
-  background: var(--popover);
-  box-shadow: var(--navigation-shadow);
-}
-</style>

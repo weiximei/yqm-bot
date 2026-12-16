@@ -58,7 +58,7 @@ func (s *Service) BindVerification(ctx context.Context, taskID, requirementID st
 		if err := s.repo.get(ctx, assetDoc, input.AssetID, &asset); err != nil {
 			return task, err
 		}
-		if asset.ProjectID != task.ProjectID || asset.Kind != Case {
+		if asset.ProjectID != task.ProjectID || asset.Kind != Case && asset.Kind != Flow {
 			return task, ErrMissing
 		}
 		if input.Version < 0 || (input.Version == 0 && input.Revision != asset.Revision) || (input.Version > 0 && input.Revision != 0) {
@@ -68,13 +68,47 @@ func (s *Service) BindVerification(ctx context.Context, taskID, requirementID st
 		if err != nil {
 			return task, err
 		}
-		if err := validateDraft(Case, def, true); err != nil {
+		expected := input.Digest
+		input.Digest = ""
+		input.Assertions = nil
+		if asset.Kind == Flow {
+			if input.Version != 0 || asset.Current == nil || asset.Current.Revision != asset.Revision {
+				return task, invalid("请先保存当前编排")
+			}
+			batches, _, err := s.verificationFlow(ctx, asset)
+			if err != nil {
+				return task, err
+			}
+			pos := slices.IndexFunc(batches, func(b Batch) bool { return b.MemberID == input.MemberID })
+			if pos < 0 {
+				return task, invalid("请指定流程中的验证环节")
+			}
+			def = Definition{Name: asset.Draft.Name, Steps: batches[pos].Steps}
+			input.Digest = planDigest(batches)
+			if expected == "" || expected != input.Digest {
+				return task, ErrConflict
+			}
+		} else if input.MemberID != "" {
+			return task, ErrInput
+		} else if def.SourceID != "" {
+			steps, err := s.resolveElements(ctx, task.ProjectID, def)
+			if err != nil {
+				return task, err
+			}
+			input.Digest = planDigest(steps)
+		}
+		if _, err := validateBrowserSteps(def.Steps, "", 0, true); err != nil {
 			return task, err
 		}
 		input.Steps = slices.Clone(input.Steps)
 		slices.Sort(input.Steps)
 		if !validAssertionSteps(ordered(def.Steps), input.Steps) {
 			return task, invalid("请选择验证阶段的实际断言；打开页面或截图不能作为规则验收依据")
+		}
+		for _, n := range input.Steps {
+			if id := ordered(def.Steps)[n].ID; id != "" {
+				input.Assertions = append(input.Assertions, id)
+			}
 		}
 		rule.AssetID, rule.Verification = asset.ID, &input
 		rule.Coverage = CoverageExisting
@@ -93,7 +127,18 @@ func bindAssertionResults(binding *RuleVerification, batches []Batch) []Assertio
 	}
 	var evidence []AssertionResultRef
 	for index, batch := range batches {
-		if batch.AssetID != binding.AssetID || batch.Version != binding.Version || batch.Revision != binding.Revision || !validAssertionSteps(batch.Steps, binding.Steps) {
+		if binding.MemberID != "" {
+			if batch.FlowID != binding.AssetID || batch.MemberID != binding.MemberID {
+				continue
+			}
+			start, end := groupBounds(batches, index)
+			if planDigest(batches[start:end]) != binding.Digest {
+				continue
+			}
+		} else if batch.AssetID != binding.AssetID || batch.Version != binding.Version || batch.Revision != binding.Revision {
+			continue
+		}
+		if !validAssertionSteps(batch.Steps, binding.Steps) {
 			continue
 		}
 		for _, step := range binding.Steps {

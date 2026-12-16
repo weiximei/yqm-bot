@@ -86,6 +86,8 @@ type snapshot struct {
 
 // Service 通过工作台设置 Repository 保存连接和装配运行快照。
 type Service struct {
+	// onSaved 在服务装配时绑定，提交后淘汰旧目录。
+	onSaved func(int64)
 	// trustKey 为当前进程的外部启动配置确认签名密钥。
 	trustKey [32]byte
 	// db 是现有已迁移的本机数据库。
@@ -288,9 +290,15 @@ func (s *Service) Save(ctx context.Context, input Settings) (Settings, error) {
 		if err = storage.SaveWorkbenchSetting(ctx, tx, SettingID, storage.ModelSettingKind, revision, value); err != nil {
 			return err
 		}
+		if err = forgetRemoved(ctx, tx, old, value); err != nil {
+			return err
+		}
 		out = view(value, revision+1)
 		return nil
 	})
+	if err == nil && s.onSaved != nil {
+		s.onSaved(out.Revision)
+	}
 	return out, err
 }
 

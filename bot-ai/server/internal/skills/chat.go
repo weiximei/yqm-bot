@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -45,6 +47,8 @@ type chatFile struct {
 	File
 	// executable 记录存量执行权限或脚本的 shebang。
 	executable bool
+	// mode 是原始执行位，和 shebang 推导的运行权限分开计算摘要。
+	mode uint32
 }
 
 // Instructions 返回 SKILL.md 正文。
@@ -114,8 +118,8 @@ func (l *Library) ChatSkill(ctx context.Context, id string) (*ChatBundle, error)
 		}
 		remaining -= int64(len(data))
 		bundle.files = append(bundle.files, chatFile{
-			File:       File{Path: relative, Data: data},
-			executable: info.Mode().Perm()&0100 != 0 || bytes.HasPrefix(data, []byte("#!")),
+			File: File{Path: relative, Data: data},
+			mode: uint32(info.Mode().Perm() & 0111), executable: info.Mode().Perm()&0100 != 0 || bytes.HasPrefix(data, []byte("#!")),
 		})
 		if relative == MainFile {
 			if _, err := markdown(id, data); err != nil {
@@ -152,10 +156,32 @@ func (b *ChatBundle) Stage(ctx context.Context, workspace string) (string, func(
 		_ = root.Close()
 		return "", nil, err
 	}
-	cleanup := func() {
-		_ = root.RemoveAll(name)
+	identity, err := root.Lstat(name)
+	if err != nil || !identity.IsDir() {
 		_ = root.Close()
+		return "", nil, ErrInput
 	}
+	// cleanup 只清理本轮创建的目录。短暂占用时有界重试，身份变化时保留现场。
+	cleanup := sync.OnceFunc(func() {
+		defer root.Close()
+		for attempt := range 3 {
+			if attempt > 0 {
+				time.Sleep(time.Duration(attempt) * 25 * time.Millisecond)
+			}
+			actual, statErr := root.Lstat(name)
+			if errors.Is(statErr, fs.ErrNotExist) {
+				return
+			}
+			if statErr == nil && !os.SameFile(identity, actual) {
+				log.Printf("Skill 副本身份变化，已跳过清理 %s", name)
+				return
+			}
+			if statErr == nil && root.RemoveAll(name) == nil {
+				return
+			}
+		}
+		log.Printf("Skill 副本清理失败 %s", name)
+	})
 	for _, directory := range b.directories {
 		if err := ctx.Err(); err != nil {
 			cleanup()

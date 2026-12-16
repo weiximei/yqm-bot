@@ -1,16 +1,10 @@
 package chat
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
-	"image"
-	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
-	"net/http"
 	"path"
 	"strings"
 	"time"
@@ -23,7 +17,7 @@ import (
 
 const (
 	// MaxBotImageBytes 限制单张上传图片的原始大小。
-	MaxBotImageBytes = 2 << 20
+	MaxBotImageBytes = conversation.MaxImageBytes
 	// botMessageImages 限制一轮最多附带三张图片。
 	botMessageImages = 3
 )
@@ -68,14 +62,10 @@ func (chat *ChatService) StageImage(ctx context.Context, botID, id, name string,
 
 // inspectImage 校验格式、体量及实际图片头，下载名只保留可见的基础名称。
 func inspectImage(id, name string, data []byte) (bot.ChatImage, error) {
-	kind := http.DetectContentType(data)
+	kind := conversation.ImageType(data)
 	if !conversation.ValidID(id) || len(data) == 0 || len(data) > MaxBotImageBytes ||
 		(kind != "image/png" && kind != "image/jpeg" && kind != "image/gif") {
 		return bot.ChatImage{}, fmt.Errorf("%w: 请选择不超过 2 MB 的 PNG、JPEG 或 GIF 图片", bot.ErrInput)
-	}
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > 12_000_000 {
-		return bot.ChatImage{}, fmt.Errorf("%w: 图片损坏或尺寸过大", bot.ErrInput)
 	}
 	name = strings.TrimSpace(strings.Map(func(ch rune) rune {
 		if unicode.IsControl(ch) || unicode.Is(unicode.Cf, ch) {

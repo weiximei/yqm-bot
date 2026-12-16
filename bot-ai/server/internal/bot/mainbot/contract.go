@@ -5,7 +5,7 @@ import (
 	"errors"
 
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/ai"
-	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/aiprofile"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/task"
 )
 
 // Phase 是主对话轮次及步骤的持久状态。
@@ -47,6 +47,12 @@ type Profile struct {
 
 // Input 是从主对话受理的一次请求。
 type Input struct {
+	// Skill 是服务端按用户首词核验的平台技能别名，仅用于选择一个独立助手。
+	Skill string `json:"-"`
+	// Images 为本轮受理的有限原图，不进入历史 JSON。
+	Images []ai.ImageInput `json:"-"`
+	// Material 仅来自服务端已核验的资料，不参与目标匹配。
+	Material string `json:"-"`
 	// ID 是同一次发送重试时使用的 UUID。
 	ID string `json:"requestId"`
 	// Text 是用户提交的原文。
@@ -62,12 +68,7 @@ type Input struct {
 }
 
 // ModelSelection 保存一轮主对话选中的现有连接、模型和思考等级。
-type ModelSelection struct {
-	// Selection 标识内置品牌或对应的命名连接。
-	aiprofile.Selection
-	// Preferences 覆盖该连接的模型和思考等级，可使用工具默认值。
-	Preferences ai.Preferences `json:"preferences"`
-}
+type ModelSelection = task.Model
 
 // Approval 是目标轮次工具授权的公开记录。
 type Approval struct {
@@ -87,6 +88,8 @@ type Approval struct {
 
 // Step 保存一次目标发送的身份、当前状态和有限结果。
 type Step struct {
+	// After 是上游分工的零起始下标；旧计划按前一步依赖。
+	After []int `json:"after,omitempty"`
 	// ID 是目标执行的稳定轮次 ID。
 	ID string `json:"id"`
 	// TargetID 是独立 Bot 的服务端 ID。

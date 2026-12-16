@@ -11,6 +11,7 @@ import (
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/ai"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/httpapi/internal/transport"
 	test "git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/testingworkbench"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/testingworkbench/handoff"
 )
 
 // prefix 是 AI 测试工作台独立的本机接口命名空间。
@@ -27,6 +28,25 @@ func Register(mux *http.ServeMux, s *test.Service) {
 		return
 	}
 	registerRecording(mux, s)
+	mux.HandleFunc("POST "+prefix+"/handoffs", write(func(r *http.Request, c handoff.Command) (handoff.Record, error) {
+		return s.Handoff(r.Context(), c)
+	}))
+	mux.HandleFunc("POST "+prefix+"/definitions", writeJSON(assetYAMLRequestLimit, func(r *http.Request, v test.DefinitionExchange) (test.DefinitionPreview, error) {
+		return s.ExchangeDefinitions(r.Context(), v)
+	}))
+	mux.HandleFunc("POST "+prefix+"/flow-assertions", write(func(r *http.Request, v struct {
+		ProjectID string `json:"projectId"` // 当前项目。
+		ID        string `json:"id"`        // 已保存流程。
+	}) ([]test.FlowAssertion, error) {
+		return s.FlowAssertions(r.Context(), v.ProjectID, v.ID)
+	}))
+	mux.HandleFunc("POST "+prefix+"/elements", writeJSON(assetYAMLRequestLimit, func(r *http.Request, v struct {
+		test.ElementSource
+		Save     bool `json:"save"`     // 显式保存。
+		Activate bool `json:"activate"` // 确认激活。
+	}) (test.ElementSource, error) {
+		return s.Elements(r.Context(), v.ElementSource, v.Save, v.Activate)
+	}))
 	registerBrowserRecovery(mux, s)
 	registerFailureTriage(mux, s)
 	registerRequirementChat(mux, s)

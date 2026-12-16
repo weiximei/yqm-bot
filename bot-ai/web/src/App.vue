@@ -10,13 +10,16 @@ import {
   useTemplateRef
 } from 'vue'
 import { storeToRefs } from 'pinia'
+import McpQuestions from '@/components/business/conversation/McpQuestions.vue'
 import DesktopTitleBar from '@/components/business/navigation/DesktopTitleBar.vue'
 import FloatingNavigation from '@/components/business/navigation/FloatingNavigation.vue'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import BotHome from '@/pages/bot/BotHome.vue'
 import { settingsCategories, SettingsTab } from '@/pages/settings/types'
 import { NavigationItem, useNavigationStore, type WorkspacePage } from '@/stores/navigation'
+import { useModelCatalogsStore } from '@/stores/model-catalogs'
 import { useCLICommandsStore } from '@/stores/cli-commands'
+import { setFeedbackExplained } from '@/services/feedback-model'
 import { readProfile } from '@/services/profile'
 import { readAgentSession, type AgentSession } from '@/services/agent'
 import type { TestDevelopmentTask } from '@/services/testing-types'
@@ -47,6 +50,30 @@ const UsageHome = defineAsyncComponent(() => import('@/pages/usage/UsageHome.vue
 const PersonalProfileDialog = defineAsyncComponent(
   () => import('@/components/business/navigation/PersonalProfileDialog.vue')
 )
+/** 可用性由 Go 的目录确认结果提供。 */
+const catalogs = useModelCatalogsStore()
+/** 一次性说明确认，仅在用户关闭说明后保存。 */
+const feedbackSeen = ref(false)
+/** 说明确认键不保存连接或模型信息。 */
+const feedbackKey = 'yqm.feedback.notice.v1'
+onMounted(() => {
+  try {
+    feedbackSeen.value = localStorage.getItem(feedbackKey) === '1'
+    if (!desktop && feedbackSeen.value) setFeedbackExplained(true)
+  } catch {
+    feedbackSeen.value = false
+  }
+})
+onScopeDispose(() => setFeedbackExplained(false))
+/** 仅隐藏本次说明，修改生成偏好仍需使用设置中的独立字段。 */
+function dismissFeedback(): void {
+  feedbackSeen.value = true
+  try {
+    localStorage.setItem(feedbackKey, '1')
+  } catch {
+    /* 存储不可用时下次启动重新提示。 */
+  }
+}
 /** 当前页面和已加载页面。 */
 const bootParams = new URLSearchParams(window.location.search)
 /** 桌面原型启动到 Agent，并使用 MyGo 的原生窗口按钮。 */
@@ -405,6 +432,23 @@ function openProfile(): void {
           关闭
         </button>
       </p>
+      <aside
+        v-if="
+          !desktop &&
+          !feedbackSeen &&
+          catalogs.feedbackAvailable &&
+          (page === NavigationItem.Bot || page === NavigationItem.Agent)
+        "
+        aria-label="轻量模型用量说明"
+        @vue:mounted="setFeedbackExplained(true)"
+        class="absolute top-14 left-1/2 z-40 flex max-w-[90%] -translate-x-1/2 flex-wrap items-center gap-2 rounded-lg border border-border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-sm"
+      >
+        <span>轻量模型可润色回执和进度，可能额外消耗账号额度。</span>
+        <button type="button" class="text-primary underline" @click="openSettings(SettingsTab.Ai)">
+          管理或关闭
+        </button>
+        <button type="button" class="text-muted-foreground" @click="dismissFeedback">知道了</button>
+      </aside>
       <BotHome
         ref="botHome"
         v-show="page === NavigationItem.Bot"
@@ -472,6 +516,7 @@ function openProfile(): void {
         @profile="profileName = $event"
       />
     </div>
+    <McpQuestions />
   </TooltipProvider>
 </template>
 

@@ -85,6 +85,31 @@ const error = ref('')
 const dialog = ref<DialogKind>()
 /** 章节浮层的来源消息，空表示所有章节。 */
 const chapterMessage = ref('')
+/** 当前会话拟创建的任务名称。 */
+const taskName = ref('')
+/** 必须显式选择该项目已登记环境。 */
+const taskEnv = ref('')
+/** 同一事务创建并关联，失败保留输入。
+ * @returns 关联完成后刷新任务列表，错误由会话统一展示。
+ */
+function createTask(): Promise<void> {
+  return perform(async () => {
+    const value = await ensureSession()
+    const updated = await requirementChat.createTask(
+      props.project.id,
+      value.id,
+      taskName.value,
+      taskEnv.value,
+      lifetime.signal
+    )
+    if (lifetime.signal.aborted) return
+    install(updated)
+    dialog.value = undefined
+    taskName.value = ''
+    taskEnv.value = ''
+    emit('refresh')
+  })
+}
 /** 当前选中的任务。 */
 const targetTask = ref('')
 /** 原件查看位置。 */
@@ -1010,9 +1035,7 @@ function editFromDialog(asset: TestAsset): void {
               <option v-for="task in tasks" :key="task.id" :value="task.id">{{ task.name }}</option>
             </select>
           </label>
-          <p v-else class="text-xs text-muted-foreground">
-            请先从 Bot 或 Agent 的「需求与测试」创建开发任务。
-          </p>
+          <p v-else class="text-xs text-muted-foreground">可以在此创建首个开发任务。</p>
           <Button
             size="sm"
             class="justify-self-end"
@@ -1020,6 +1043,26 @@ function editFromDialog(asset: TestAsset): void {
             @click="linkTask"
             >关联此任务</Button
           >
+          <div class="grid gap-2 border-t pt-3">
+            <label class="testing-field"
+              >新任务名称<input
+                v-model.trim="taskName"
+                class="testing-select"
+                maxlength="80"
+                placeholder="例如，订单取消与库存恢复"
+            /></label>
+            <label class="testing-field"
+              >验收环境<select v-model="taskEnv" class="testing-select">
+                <option value="" disabled>选择已登记环境</option>
+                <option v-for="env in project.environments" :key="env.id" :value="env.id">
+                  {{ env.name }}
+                </option>
+              </select></label
+            >
+            <Button size="sm" :disabled="busy || !taskEnv || !taskName" @click="createTask"
+              >创建并关联任务</Button
+            >
+          </div>
         </template>
         <p v-if="error" class="text-xs text-danger" role="alert">{{ error }}</p>
       </DialogContent>

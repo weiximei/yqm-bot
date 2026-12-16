@@ -11,16 +11,17 @@ import (
 	chatsettings "git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/bot/settings"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/conversation"
 	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/httpapi/internal/transport"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/workbench/orchestration"
 )
 
 // Register 将 Bot 路由装配到同一个本机 HTTP mux。
 //
-//	botroutes.Register(mux, library, historyService, chat, streams)
-func Register(mux *http.ServeMux, library *catalog.Service, historyService *history.Service, chat *botchat.ChatService, streams *conversation.TurnStreams) {
+//	botroutes.Register(mux, library, historyService, chat, streams, engine)
+func Register(mux *http.ServeMux, library *catalog.Service, historyService *history.Service, chat *botchat.ChatService, streams *conversation.TurnStreams, engine *orchestration.Service) {
 	registerBots(mux, library)
 	registerBotHistory(mux, historyService)
 	registerConversationHistory(mux, historyService)
-	registerChat(mux, chat, streams)
+	registerChat(mux, chat, streams, engine)
 	registerConversationSettings(mux, chat)
 }
 

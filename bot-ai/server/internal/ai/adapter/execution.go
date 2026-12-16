@@ -35,3 +35,27 @@ func ExecutionModel(model ai.Model, access ai.ExecutionAccess) (ai.Model, error)
 	}
 	return nil, ai.ErrRestrictedTools
 }
+
+// ExpressionModel 派生一次性、无工具、无历史且必须确认原始型号的文本适配器。
+// 调用方控制超时和额度，Stream 返回时临时会话已清理。
+//
+// model, err := adapter.ExpressionModel(resolved.Model,"gpt-5-mini")
+// if err != nil { return err }
+// return model.Stream(ctx,messages,collect)
+func ExpressionModel(model ai.Model, id string) (ai.Model, error) {
+	if id == "" || !ai.ValidModelID(ai.ModeACP, id) {
+		return nil, ai.ErrUnsupportedOption
+	}
+	restricted, err := ExecutionModel(model, ai.AccessRestricted)
+	if err != nil {
+		return nil, err
+	}
+	local, ok := restricted.(*acpModel)
+	if !ok {
+		return nil, ai.ErrRestrictedTools
+	}
+	local.model, local.effort, local.nativeRoot = id, ai.EffortDefault, ""
+	local.explicitModel = false
+	local.expression = true
+	return local, nil
+}

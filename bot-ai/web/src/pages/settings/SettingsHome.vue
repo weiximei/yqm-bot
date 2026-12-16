@@ -19,6 +19,8 @@ import GitStatusPanel from '@/components/business/workspace/GitStatusPanel.vue'
 import AppearanceSettingsPanel from '@/pages/settings/blocks/appearance/AppearanceSettingsPanel.vue'
 import NavigationSettingsPanel from '@/pages/settings/blocks/navigation/NavigationSettingsPanel.vue'
 import TestingSettingsPanel from '@/pages/settings/blocks/testing/TestingSettingsPanel.vue'
+import MemoryPanel from './blocks/memory/MemoryPanel.vue'
+import StoragePanel from './blocks/memory/StoragePanel.vue'
 import McpSettingsPanel from '@/pages/settings/blocks/mcp/McpSettingsPanel.vue'
 import SkillSettingsPanel from '@/pages/settings/blocks/skills/SkillSettingsPanel.vue'
 import ServerSettingsPanel from '@/pages/settings/blocks/server/ServerSettingsPanel.vue'
@@ -820,6 +822,8 @@ watch(
               @details="showEnvironmentRelease"
             />
           </template>
+          <MemoryPanel v-else-if="active && tab === SettingsTab.Memory" />
+          <StoragePanel v-else-if="active && tab === SettingsTab.Storage" />
           <AppearanceSettingsPanel v-else-if="tab === SettingsTab.Appearance" />
           <TestingSettingsPanel v-else-if="active && tab === SettingsTab.Testing" />
           <NavigationSettingsPanel v-else-if="tab === SettingsTab.Navigation" />

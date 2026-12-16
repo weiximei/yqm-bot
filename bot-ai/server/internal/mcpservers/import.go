@@ -23,7 +23,9 @@ func (s *Service) Parse(ctx context.Context, input string) ([]ImportItem, error)
 	}
 	existing := make(map[string]string, len(records))
 	for _, item := range records {
-		existing[nameKey(item.Name)] = item.ID
+		if item.Transport != Builtin {
+			existing[nameKey(item.Name)] = item.ID
+		}
 	}
 	var items []ImportItem
 	if strings.HasPrefix(input, "{") {

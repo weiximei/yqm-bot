@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/builtin"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -14,11 +15,26 @@ import (
 	"sync/atomic"
 
 	credential "git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/localcredential"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/mcpservers/gateway"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/mcpservers/policy"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/skills/contract"
 	"github.com/google/uuid"
 )
 
 // Service 校验、持久化并按需检查 MCP 配置。密钥和连接并发由同一个实例管理。
 type Service struct {
+	// providers 仅在启动期写入，不从数据库反序列化可执行处理器。
+	providers map[string]builtin.Package
+	// Gate 持有短期许可、待确认请求与脱敏记录。
+	Gate *gateway.Service
+	// Target 由业务域重读实际身份，未装配时禁止执行。
+	Target func(context.Context, contract.Target) (contract.Target, error)
+	// SkillAvailable 复核原技能在当前范围内仍可用，独立工具无需技能。
+	SkillAvailable func(context.Context, contract.Target, contract.Ref) bool
+	// Requirements 只读取已发布版本依赖，预览不解包或执行。
+	Requirements func(context.Context, *contract.Selection) ([]policy.Requirement, error)
+	// Impact 查询依赖当前配置的已发布版本。
+	Impact func(context.Context, string) ([]string, error)
 	// repo 管理业务配置和最近检查的 SQLite 读写。
 	repo repository
 	// keyPath 是当前数据目录的 MCP 专用密钥。
@@ -43,7 +59,7 @@ type Service struct {
 //	servers, err := service.List(ctx)
 func New(db *sql.DB, dataDir string) *Service {
 	return &Service{
-		repo: repository{db: db}, keyPath: filepath.Join(dataDir, "data", "mcp-server.key"),
+		providers: map[string]builtin.Package{}, Gate: gateway.New(db), repo: repository{db: db}, keyPath: filepath.Join(dataDir, "data", "mcp-server.key"),
 		checks: make(map[string]*checkRun), startupDone: make(chan struct{}),
 	}
 }
@@ -56,6 +72,11 @@ func (s *Service) List(ctx context.Context) ([]Server, error) {
 	}
 	result := make([]Server, 0, len(items))
 	for _, item := range items {
+		if item.Transport == Builtin {
+			if _, ok := s.providers[item.ID]; !ok {
+				continue
+			}
+		}
 		server, err := s.public(item)
 		if err != nil {
 			return nil, err
@@ -98,6 +119,17 @@ func (s *Service) Update(ctx context.Context, id string, revision int64, input D
 	if item.Revision != revision {
 		return Server{}, ErrConflict
 	}
+	if item.Transport == Builtin {
+		if input.Transport != Builtin || input.Name != item.Name || input.URL != "" || input.Command != "" || len(input.Args)+len(input.Secrets) > 0 || len(input.Scope.DisabledConnections) > 200 || len(input.Scope.WorkspaceIDs) > 200 {
+			return Server{}, ErrInput
+		}
+		item.Scope, item.Enabled, item.Revision = input.Scope, enabled, revision+1
+		if err = s.encode(&item, nil); err != nil {
+			return Server{}, err
+		}
+		err = s.Gate.Change(id, func() error { return s.repo.replace(ctx, item, false) })
+		return item.Server, err
+	}
 	draft, err := normalize(input)
 	if err != nil {
 		return Server{}, err
@@ -118,10 +150,13 @@ func (s *Service) Update(ctx context.Context, id string, revision int64, input D
 	item.Config, item.Enabled, item.Revision = draft.Config, enabled, revision+1
 	// 来源由首次保存确定，编辑配置仅变更连接字段。
 	item.CatalogID = old.CatalogID
+	if reset {
+		item.Rules = nil
+	}
 	if err := s.encode(&item, values); err != nil {
 		return Server{}, err
 	}
-	if err := s.repo.replace(ctx, item, reset); err != nil {
+	if err := s.Gate.Change(id, func() error { return s.repo.replace(ctx, item, reset) }); err != nil {
 		return Server{}, err
 	}
 	latest, err := s.repo.get(ctx, id)
@@ -133,7 +168,12 @@ func (s *Service) Update(ctx context.Context, id string, revision int64, input D
 
 // Remove 删除指定修订的配置及其加密凭据。
 func (s *Service) Remove(ctx context.Context, id string, revision int64) error {
-	return s.repo.remove(ctx, id, revision)
+	if item, err := s.repo.get(ctx, id); err != nil {
+		return err
+	} else if item.Transport == Builtin {
+		return ErrInput
+	}
+	return s.Gate.Change(id, func() error { return s.repo.remove(ctx, id, revision) })
 }
 
 // public 解开凭据以提取键名，不将值输出到响应。
@@ -155,7 +195,10 @@ func names(secrets map[string]string) []string {
 
 // encode 序列化公开配置，并在存在凭据时使用配置 ID 绑定认证密文。
 func (s *Service) encode(item *row, secrets map[string]string) error {
-	config, err := json.Marshal(item.Config)
+	config, err := json.Marshal(struct {
+		Config
+		Rules policy.Rules `json:"rules,omitempty"`
+	}{item.Config, item.Rules})
 	if err != nil {
 		return err
 	}

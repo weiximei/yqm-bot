@@ -1,4 +1,7 @@
-import { computed, onScopeDispose, ref, shallowReactive, shallowRef } from 'vue'
+import type { McpSelection } from '@/services/mcp-center'
+import type { SkillSelection } from '@/services/skill-center'
+import { followFeedback } from '@/services/native-feedback'
+import { watch, computed, onScopeDispose, ref, shallowReactive, shallowRef } from 'vue'
 import {
   archiveAgentSession,
   createAgentSession,
@@ -37,6 +40,9 @@ import type { AgentLiveTurn } from '../types'
 
 /** 同一执行意图的稳定身份，用于网络丢回执后的核对。 */
 interface AgentSubmission {
+  /** 当前明确选择的技能版本，旧请求省略。 */ skillSelection?: SkillSelection
+  /** 本轮工具范围。 */ mcpSelection?: McpSelection
+
   /** 轮次请求 UUID。 */ id: string
   /** 发送给 Go 的完整正文。 */ text: string
   /** 输入框中发送前的文本。 */ draft: string
@@ -133,6 +139,27 @@ export function useAgentWorkspace() {
 
   /** 当前页面持有的原生运行流。 */ const visibleLive = computed(
     () => running.value[currentId.value]
+  )
+  // 切换会话或正式结果抢先时同步释放短订阅，后续正文完全由原生流驱动。
+  watch(
+    () => visibleLive.value?.feedback,
+    (pending, _, cleanup) => {
+      const item = visibleLive.value
+      if (!pending || !item || item.reply || item.stopping || item.state || item.native?.question)
+        return
+      cleanup(
+        followFeedback(pending, 'agent:' + currentId.value, item.id, (text) => {
+          if (
+            item === visibleLive.value &&
+            !item.reply &&
+            !item.stopping &&
+            !item.native?.question &&
+            !item.state
+          )
+            item.acknowledgement = text
+        })
+      )
+    }
   )
   /** 首次加载或共享目录刷新。 */ const loading = ref(false)
   /** 修改会话的短请求状态。 */ const busy = ref(false)
@@ -412,6 +439,8 @@ export function useAgentWorkspace() {
    * @param preferences 可选的本轮模型与等级。
    * @param permission 可选的本轮原生权限值。
    * @param uploads 用户选中文件的已编码原件。
+   * @param mcpSelection 本轮工具预览和选择。
+   * @param skillSelection 本轮技能，随请求身份固定。
    * @param accepted 确认受理后清除本次所带附件。
    * @returns 占用拒绝时返回确认所需的目录，其他情况在流和结算查询后结束。
    */
@@ -422,12 +451,16 @@ export function useAgentWorkspace() {
     preferences: AIPreferences | undefined,
     permission: PermissionSelection | undefined,
     uploads: AgentUpload[],
+    skillSelection: SkillSelection | undefined,
+    mcpSelection: McpSelection | undefined,
     accepted?: () => void
   ): Promise<WorkspaceConflict | undefined> {
     if (running.value[target.id] || target.archived || (!text.trim() && !uploads.length)) return
     const prior = submissions.get(target.id)
     const id =
       prior?.text === text &&
+      JSON.stringify(prior.mcpSelection) === JSON.stringify(mcpSelection) &&
+      JSON.stringify(prior.skillSelection) === JSON.stringify(skillSelection) &&
       prior.preferences?.model === preferences?.model &&
       prior.preferences?.effort === preferences?.effort &&
       prior.permission?.optionId === permission?.optionId &&
@@ -438,7 +471,16 @@ export function useAgentWorkspace() {
       )
         ? prior.id
         : crypto.randomUUID()
-    submissions.set(target.id, { id, text, draft: original, preferences, permission, uploads })
+    submissions.set(target.id, {
+      id,
+      text,
+      draft: original,
+      preferences,
+      permission,
+      uploads,
+      skillSelection,
+      mcpSelection
+    })
     error.value = ''
     notice.value = ''
     running.value[target.id] = {
@@ -460,6 +502,8 @@ export function useAgentWorkspace() {
           preferences,
           permission,
           attachments: uploads,
+          skillSelection,
+          mcpSelection,
           clearDraftRevision:
             target.draftAttachments.length || (original === target.draft && original)
               ? target.revision
@@ -507,9 +551,19 @@ export function useAgentWorkspace() {
   ): void {
     const item = running.value[owner]
     if (life.signal.aborted || item?.id !== id) return
+    if (
+      event.kind === ChatEventKind.Finished ||
+      (event.kind === ChatEventKind.Delta && event.text.trim()) ||
+      (event.kind === ChatEventKind.Native && event.native.kind === NativeEventKind.Question)
+    ) {
+      item.feedback = undefined
+      item.acknowledgement = undefined
+    }
     if (event.kind === ChatEventKind.Started) {
       item.accepted = true
       item.request = event.userText
+      item.acknowledgement = event.acknowledgement
+      item.feedback = event.feedback
       const saved = sessions.value.find((session) => session.id === owner)
       if (saved && event.conversationId === saved.id && event.conversationTitle)
         upsert({ ...saved, title: event.conversationTitle, updatedAt: item.startedAt })
@@ -582,6 +636,8 @@ export function useAgentWorkspace() {
     const item = running.value[owner]
     if (!item?.accepted || item.stopping) return
     item.stopping = true
+    item.feedback = undefined
+    item.acknowledgement = undefined
     try {
       await stopAgentTurn(item.id, life.signal)
     } catch (failure) {

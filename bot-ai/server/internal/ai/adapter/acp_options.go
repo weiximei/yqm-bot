@@ -48,6 +48,9 @@ func inspectOptions(ctx context.Context, model ai.Model, preferences ai.Preferen
 		return result, err
 	}
 	defer opened.close()
+	if selected := selectOption(opened.session.ConfigOptions, acp.SessionConfigOptionCategoryModel); selected != nil {
+		result.DefaultModel = string(selected.CurrentValue)
+	}
 	if preferences.Model == "" {
 		preferences.Model = local.model
 	}

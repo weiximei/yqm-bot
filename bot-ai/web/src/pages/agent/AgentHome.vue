@@ -1,5 +1,9 @@
 <script setup lang="ts">
 /** Agent 工作台入口。编排项目、会话标签、正文和公共浮层，跨区块动作按会话身份执行。 */
+import type { McpSelection } from '@/services/mcp-center'
+import McpPicker from '@/components/business/conversation/McpPicker.vue'
+import SkillPicker from '@/components/business/conversation/SkillPicker.vue'
+import type { SkillSelection } from '@/services/skill-center'
 import {
   computed,
   defineAsyncComponent,
@@ -145,6 +149,12 @@ const {
   archive
 } = useAgentWorkspace()
 /** 窄屏使用覆盖式项目侧栏。 */ const narrow = useMediaQuery('(max-width: 640px)')
+/** 当前输入独有的技能引用，确认受理后清除。 */
+const selectedSkill = ref<SkillSelection>()
+/** 随当前请求冻结的工具范围。 */
+const selectedMcp = ref<McpSelection>()
+/** 将当前接收者的工具目录交给同一会话的斜杠菜单。 */
+const mcpPicker = useTemplateRef('mcpPicker')
 /** 宽屏手动折叠。 */ const wideSidebar = ref(true)
 /** 窄屏首次展开状态。 */ const narrowSidebar = ref(false)
 /** 当前视口显示哪一种侧栏。 */
@@ -751,7 +761,9 @@ async function submit(): Promise<void> {
     await verifyWorkspaceFiles({ owner: WorkspaceFileOwner.Agent, id }, files, life.signal)
     if (life.signal.aborted || currentId.value !== id) return
     const uploads = await Promise.all(files.map((file) => encodeAttachment(file, life.signal)))
-    if (life.signal.aborted) return
+    if (life.signal.aborted || currentId.value !== id) return
+    const skillAtSubmit = selectedSkill.value
+    const mcpAtSubmit = selectedMcp.value
     const conflict = await send(
       target,
       original.trim(),
@@ -759,7 +771,13 @@ async function submit(): Promise<void> {
       preferences,
       permission,
       uploads,
+      skillAtSubmit,
+      mcpAtSubmit,
       () => {
+        if (currentId.value === id) {
+          selectedSkill.value = undefined
+          selectedMcp.value = undefined
+        }
         attachments.value[id] = (attachments.value[id] ?? []).filter(
           (file) => !files.includes(file)
         )
@@ -786,6 +804,10 @@ async function submit(): Promise<void> {
           return
         }
         if (life.signal.aborted || currentId.value !== next.id) return
+        if (skillAtSubmit || mcpAtSubmit) {
+          error.value = '切换工作区后请重新确认技能和工具'
+          return
+        }
         const occupied = await send(
           next,
           original.trim(),
@@ -793,6 +815,8 @@ async function submit(): Promise<void> {
           preferences,
           permission,
           uploads,
+          undefined,
+          undefined,
           () => {
             attachments.value[next.id] = (attachments.value[next.id] ?? []).filter(
               (file) => !files.includes(file)
@@ -1294,7 +1318,22 @@ watch([ending, confirmSession], () => {
                     }}
                   </p>
                 </div>
+                <McpPicker
+                  ref="mcpPicker"
+                  :skill="selectedSkill"
+                  v-if="currentId"
+                  v-model="selectedMcp"
+                  :target="{ ownerId: currentId, agent: true }"
+                  :disabled="!active || !!visibleLive"
+                />
+                <SkillPicker
+                  v-if="currentId"
+                  v-model="selectedSkill"
+                  :target="{ ownerId: currentId, agent: true }"
+                  :disabled="!!visibleLive"
+                />
                 <AgentComposer
+                  :mcp-menu="mcpPicker?.menu"
                   :key="currentId"
                   ref="composer"
                   v-model="draft"

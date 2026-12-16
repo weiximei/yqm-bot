@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/memory"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/skills/center"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/skills/contract"
 	"log"
 	"math"
 	"slices"
@@ -40,6 +43,8 @@ var (
 
 // ChatService 负责对话并发、上下文快照、模型调用及 SQLite 结算。
 type ChatService struct {
+	// feedback 与设置及编排服务共享同一份按连接隔离的目录。
+	feedback *aiprofile.Feedback
 	// resources 由服务启动装配，同步聊天与公共设置资源。
 	resources *chatresources.Service
 	// testingCollector 在用户消息提交后登记验收规则，由 Server 启动时装配。
@@ -98,12 +103,21 @@ func NewWithRuntime(repository *ChatRepository, runtime *aiprofile.Runtime) *Cha
 		inspections: make(chan struct{}, 2), catalogPreloads: make(chan struct{}, 1),
 		diagnostics: make(chan struct{}, 4), toolAuth: adapter.NewToolAuth(),
 	}
+	service.feedback = aiprofile.NewFeedback(repository.db, runtime, func(ctx context.Context, s aiprofile.Selection) (ai.Catalog, error) {
+		if s.ID != "" {
+			return service.AIProfileCatalog(ctx, s.ID, "", true)
+		}
+		return service.AICatalog(ctx, s.Provider, "", true)
+	})
 	service.compaction = compaction.New(repository.db, func(ctx context.Context, botID, id string) (bool, error) {
 		settings, err := repository.read().settings(ctx, botID, id)
 		return settings.Context, err
 	})
 	return service
 }
+
+// Feedback 返回本机设置与受理共用的表达策略。
+func (chat *ChatService) Feedback() *aiprofile.Feedback { return chat.feedback }
 
 // Profiles 返回本地 API 共用的命名连接服务。
 func (chat *ChatService) Profiles() *aiprofile.Service { return chat.profiles }
@@ -169,6 +183,14 @@ type chatSnapshot struct {
 
 // chatReply 把公开回复地址与 Go 执行配置绑定在同一快照。
 type chatReply struct {
+	// mcp 只提供本回复者被分配的工具。
+	mcp chatresources.Scope
+	// memoryTarget 由会话归属、上下文开关和实际连接生成，不能由前端提交。
+	memoryTarget memory.Target
+	// skill 为此接收者独有的交付记录，其他成员为空。
+	skill *center.Attempt
+	// dispatched 表示输入已由上游解析。
+	dispatched bool
 	TurnReply
 	// localReply 由工作台处理的回复，非空时不启动模型及原生工具。
 	localReply string
@@ -334,6 +356,16 @@ func (chat *ChatService) start(ctx context.Context, botID string, input TurnInpu
 			// 仅覆盖本轮执行，不改 Bot 配置、共享连接或历史的发言者身份。
 			actors[0].provider = input.Runtime.Provider
 			actors[0].connectionID = input.Runtime.ConnectionID
+		}
+		if input.SkillSelection != nil && input.Audience == ChatAudienceAll {
+			if len(input.MemberIDs) != len(actors) {
+				return bot.ErrInput
+			}
+			for i, actor := range actors {
+				if actor.speaker.ID != input.MemberIDs[i] {
+					return bot.ErrInput
+				}
+			}
 		}
 		var mentions strings.Builder
 		if input.Audience == ChatAudienceAll {
@@ -518,6 +550,34 @@ func (chat *ChatService) start(ctx context.Context, botID string, input TurnInpu
 					return err
 				}
 			}
+			item.dispatched = input.Dispatched
+			mt := contract.Target{Owner: botID, Conversation: snapshot.conversation, Workspace: item.resourceWorkspace, Connection: item.resourceConnection}
+			if owner.kind == bot.KindGroup {
+				mt.Member = item.Speaker.ID
+			}
+			item.mcp = chatresources.Scope{Dispatched: input.Dispatched, Selection: input.MCPSelection, Target: mt, Turn: input.ID, Shortcut: !input.Dispatched && strings.HasPrefix(strings.TrimSpace(input.Text), chatresources.MCPPrefix)}
+			if item.mcp.Enabled() {
+				if item.model == nil || item.model.Mode() != ai.ModeACP || item.readOnlyWorkspace() {
+					return bot.ErrInput
+				}
+				if err := tx.registerMCP(ctx, input.ID, mt, input.MCPSelection); err != nil {
+					return err
+				}
+			}
+			item.memoryTarget = memory.Target{Bot: botID, Directory: item.directory, Session: snapshot.conversation, Workspace: item.resourceWorkspace, Turn: item.ID, Connection: item.resourceConnection, Revision: item.connectionVersion, Disabled: !settings.Context || input.Dispatched}
+			if input.SkillSelection != nil {
+				t := contract.Target{Owner: botID, Conversation: snapshot.conversation, Workspace: item.resourceWorkspace, Connection: item.resourceConnection}
+				if owner.kind == bot.KindGroup {
+					t.Member = item.Speaker.ID
+				}
+				item.skill = chat.SkillCenter().AttemptFor(input.ID, t, input.SkillSelection)
+				if item.skill != nil {
+					item.skill.TextOnly = item.model == nil || item.model.Mode() != ai.ModeACP || item.readOnlyWorkspace()
+					if err := tx.registerSkill(ctx, item.skill); err != nil {
+						return fmt.Errorf("%w: 技能版本、范围或文件权限已变化，请重新选择", bot.ErrInput)
+					}
+				}
+			}
 			if _, ok := item.model.(ai.NativeModel); !ok {
 				continue
 			}
@@ -543,6 +603,9 @@ func (chat *ChatService) start(ctx context.Context, botID string, input TurnInpu
 				if input.Runtime != nil || input.Preferences != nil {
 					item.native.Scope = ai.NativeScope(item.native.Scope, item.provider, input.Preferences)
 				}
+				if item.skill != nil {
+					item.native.Scope = ai.NativeScope(item.native.Scope, item.skill.Ref)
+				}
 				canResume := owner.kind != bot.KindGroup || summary.Through == 0
 				if canResume && input.RetryReplyID == "" && snapshot.quotedMessageID == "" && input.Runtime == nil && input.Preferences == nil && !snapshot.resultRequested {
 					item.native.Resume, err = tx.previousNative(ctx, snapshot.conversation, item.Speaker.ID, item.native.Scope)
@@ -550,6 +613,17 @@ func (chat *ChatService) start(ctx context.Context, botID string, input TurnInpu
 						return err
 					}
 				}
+			}
+		}
+		if input.SkillSelection != nil {
+			matched := 0
+			for _, reply := range snapshot.replies {
+				if reply.skill != nil {
+					matched++
+				}
+			}
+			if matched != len(input.SkillSelection.Items) {
+				return bot.ErrInput
 			}
 		}
 		// 全员人数由事务内的快照决定，连接超时也不能延长 SQLite 的会话占用。
@@ -627,7 +701,7 @@ func (chat *ChatService) SetChatResources(resources *chatresources.Service) {
 
 // captureTesting 在新用户输入持久化后登记。返回工作台回复时，本轮不再调用原生模型。
 func (chat *ChatService) captureTesting(ctx context.Context, snapshot chatSnapshot, input TurnInput) string {
-	if chat.testingCollector != nil && input.RetryReplyID == "" && input.GroupSourceID == "" {
+	if chat.testingCollector != nil && !input.SkillSelection.SelectedBuiltin() && input.RetryReplyID == "" && input.GroupSourceID == "" {
 		return chat.testingCollector(ctx, snapshot.conversation, input.ID+":user", input.Text, snapshot.testingPrior)
 	}
 	return ""

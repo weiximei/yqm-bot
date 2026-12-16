@@ -251,45 +251,49 @@ type Project struct {
 
 // Step 保存一个受限操作及可选断言。未登记策略的旧目标和父区域继续使用 data-testid。
 type Step struct {
-	Name                 string         `json:"name" yaml:"name"`                                                     // 步骤名。
-	Phase                Phase          `json:"phase" yaml:"phase,omitempty"`                                         // 准备、验证或收尾，块内可省略并继承父阶段。
-	Action               Action         `json:"action" yaml:"action"`                                                 // 浏览器操作。
-	Target               string         `json:"target" yaml:"target,omitempty"`                                       // 目标在选定策略下的唯一定位值。
-	Scope                string         `json:"scope" yaml:"scope,omitempty"`                                         // 唯一父区域 data-testid，可空。
-	Value                string         `json:"value" yaml:"value,omitempty"`                                         // 相对路径、预期文本或表单值，支持 {{参数}}。选择动作的空值匹配空字符串。
-	OptionBy             OptionMatch    `json:"optionBy,omitempty" yaml:"optionBy,omitempty"`                         // 仅用于原生下拉选项，空值按 option.value 匹配。
-	Output               string         `json:"output" yaml:"output,omitempty"`                                       // 读取后登记的输出名。
-	Locator              LocatorKind    `json:"locator,omitempty" yaml:"locator,omitempty"`                           // 定位策略，空值沿用 data-testid。
-	Role                 string         `json:"role,omitempty" yaml:"role,omitempty"`                                 // 角色名称策略中的受支持 ARIA 角色。
-	ScopeLocator         LocatorKind    `json:"scopeLocator,omitempty" yaml:"scopeLocator,omitempty"`                 // 父区域策略，空值沿用 data-testid。
-	ScopeRole            string         `json:"scopeRole,omitempty" yaml:"scopeRole,omitempty"`                       // 角色名称父区域的受支持 ARIA 角色。
-	PagePath             string         `json:"pagePath,omitempty" yaml:"pagePath,omitempty"`                         // 绑定同源标签页路径，空值使用当前主页面。
-	Frames               []string       `json:"frames,omitempty" yaml:"frames,omitempty"`                             // 由主文档到目标的同源框架路径链。
-	ExpectedStatus       int            `json:"expectedStatus,omitempty" yaml:"expectedStatus,omitempty"`             // HTTP 核对状态码，零值默认为 200。
-	Destination          string         `json:"destination,omitempty" yaml:"destination,omitempty"`                   // 拖拽目标，在同一范围内沿用源的定位策略和角色，支持参数。
-	Attribute            string         `json:"attribute,omitempty" yaml:"attribute,omitempty"`                       // 要检查的 HTML 属性名。
-	Count                *int           `json:"count,omitempty" yaml:"count,omitempty"`                               // 预期元素数，含 0，省略表示未填写。
-	ScrollX              int            `json:"scrollX,omitempty" yaml:"scrollX,omitempty"`                           // 水平滚动像素，正数向右，默认 0。
-	ScrollY              int            `json:"scrollY,omitempty" yaml:"scrollY,omitempty"`                           // 垂直滚动像素，正数向下，默认 0。
-	Method               RequestMethod  `json:"method,omitempty" yaml:"method,omitempty"`                             // HTTP 请求方法，省略为 GET。
-	Body                 string         `json:"body,omitempty" yaml:"body,omitempty"`                                 // 请求体的 JSON 文本，允许在 JSON 字符串值内引用参数。
-	JSONPath             string         `json:"jsonPath,omitempty" yaml:"jsonPath,omitempty"`                         // JSON Pointer，空字符串指整个响应文档。
-	ExpectedJSON         string         `json:"expectedJSON,omitempty" yaml:"expectedJSON,omitempty"`                 // 要比较的 JSON 文本，省略时只检查状态码。
-	ExpectedSHA256       string         `json:"expectedSHA256,omitempty" yaml:"expectedSHA256,omitempty"`             // 下载文件的十六进制 SHA-256，省略时不比较摘要。
-	ExpectedDownloadText *string        `json:"expectedDownloadText,omitempty" yaml:"expectedDownloadText,omitempty"` // 下载文件的完整 UTF-8 内容，支持参数，可断言空文件。
-	Condition            *StepCondition `json:"condition,omitempty" yaml:"condition,omitempty"`                       // if 分支两侧的精确比较，其他动作为空。
-	Times                int            `json:"times,omitempty" yaml:"times,omitempty"`                               // repeat 重复次数，范围 1 至 10。
-	Steps                []Step         `json:"steps,omitempty" yaml:"steps,omitempty"`                               // if 成立分支或 repeat 循环体，继承父步骤阶段。
-	ElseSteps            []Step         `json:"elseSteps,omitempty" yaml:"elseSteps,omitempty"`                       // if 不成立分支，空时跳过。
+	ID                   string           `json:"id,omitempty" yaml:"id,omitempty"`                                     // V2 同用例唯一的步骤身份。
+	Element              string           `json:"element,omitempty" yaml:"-"`                                           // 仅冻结计划记录原共享引用。
+	Alternatives         []ElementLocator `json:"alternatives,omitempty" yaml:"-"`                                      // 同一范围内已校验的交互备选。
+	Name                 string           `json:"name" yaml:"name"`                                                     // 步骤名。
+	Phase                Phase            `json:"phase" yaml:"phase,omitempty"`                                         // 准备、验证或收尾，块内可省略并继承父阶段。
+	Action               Action           `json:"action" yaml:"action"`                                                 // 浏览器操作。
+	Target               string           `json:"target" yaml:"target,omitempty"`                                       // 目标在选定策略下的唯一定位值。
+	Scope                string           `json:"scope" yaml:"scope,omitempty"`                                         // 唯一父区域 data-testid，可空。
+	Value                string           `json:"value" yaml:"value,omitempty"`                                         // 相对路径、预期文本或表单值，支持 {{参数}}。选择动作的空值匹配空字符串。
+	OptionBy             OptionMatch      `json:"optionBy,omitempty" yaml:"optionBy,omitempty"`                         // 仅用于原生下拉选项，空值按 option.value 匹配。
+	Output               string           `json:"output" yaml:"output,omitempty"`                                       // 读取后登记的输出名。
+	Locator              LocatorKind      `json:"locator,omitempty" yaml:"locator,omitempty"`                           // 定位策略，空值沿用 data-testid。
+	Role                 string           `json:"role,omitempty" yaml:"role,omitempty"`                                 // 角色名称策略中的受支持 ARIA 角色。
+	ScopeLocator         LocatorKind      `json:"scopeLocator,omitempty" yaml:"scopeLocator,omitempty"`                 // 父区域策略，空值沿用 data-testid。
+	ScopeRole            string           `json:"scopeRole,omitempty" yaml:"scopeRole,omitempty"`                       // 角色名称父区域的受支持 ARIA 角色。
+	PagePath             string           `json:"pagePath,omitempty" yaml:"pagePath,omitempty"`                         // 绑定同源标签页路径，空值使用当前主页面。
+	Frames               []string         `json:"frames,omitempty" yaml:"frames,omitempty"`                             // 由主文档到目标的同源框架路径链。
+	ExpectedStatus       int              `json:"expectedStatus,omitempty" yaml:"expectedStatus,omitempty"`             // HTTP 核对状态码，零值默认为 200。
+	Destination          string           `json:"destination,omitempty" yaml:"destination,omitempty"`                   // 拖拽目标，在同一范围内沿用源的定位策略和角色，支持参数。
+	Attribute            string           `json:"attribute,omitempty" yaml:"attribute,omitempty"`                       // 要检查的 HTML 属性名。
+	Count                *int             `json:"count,omitempty" yaml:"count,omitempty"`                               // 预期元素数，含 0，省略表示未填写。
+	ScrollX              int              `json:"scrollX,omitempty" yaml:"scrollX,omitempty"`                           // 水平滚动像素，正数向右，默认 0。
+	ScrollY              int              `json:"scrollY,omitempty" yaml:"scrollY,omitempty"`                           // 垂直滚动像素，正数向下，默认 0。
+	Method               RequestMethod    `json:"method,omitempty" yaml:"method,omitempty"`                             // HTTP 请求方法，省略为 GET。
+	Body                 string           `json:"body,omitempty" yaml:"body,omitempty"`                                 // 请求体的 JSON 文本，允许在 JSON 字符串值内引用参数。
+	JSONPath             string           `json:"jsonPath,omitempty" yaml:"jsonPath,omitempty"`                         // JSON Pointer，空字符串指整个响应文档。
+	ExpectedJSON         string           `json:"expectedJSON,omitempty" yaml:"expectedJSON,omitempty"`                 // 要比较的 JSON 文本，省略时只检查状态码。
+	ExpectedSHA256       string           `json:"expectedSHA256,omitempty" yaml:"expectedSHA256,omitempty"`             // 下载文件的十六进制 SHA-256，省略时不比较摘要。
+	ExpectedDownloadText *string          `json:"expectedDownloadText,omitempty" yaml:"expectedDownloadText,omitempty"` // 下载文件的完整 UTF-8 内容，支持参数，可断言空文件。
+	Condition            *StepCondition   `json:"condition,omitempty" yaml:"condition,omitempty"`                       // if 分支两侧的精确比较，其他动作为空。
+	Times                int              `json:"times,omitempty" yaml:"times,omitempty"`                               // repeat 重复次数，范围 1 至 10。
+	Steps                []Step           `json:"steps,omitempty" yaml:"steps,omitempty"`                               // if 成立分支或 repeat 循环体，继承父步骤阶段。
+	ElseSteps            []Step           `json:"elseSteps,omitempty" yaml:"elseSteps,omitempty"`                       // if 不成立分支，空时跳过。
 
 }
 
 // Member 固定流程或套件的一项引用及输入来源。
 type Member struct {
-	ID       string            `json:"id" yaml:"id"`                               // 同项目中的资产 ID。
-	Version  int               `json:"version" yaml:"version"`                     // 0 跟随当前定义，正数是历史版本号。
-	Bindings map[string]string `json:"bindings" yaml:"bindings,omitempty"`         // 环节输入绑定，可引用前序输出。
-	Purpose  string            `json:"purpose,omitempty" yaml:"purpose,omitempty"` // 环节的业务用途，AI 无可用资产时用于人工补齐。
+	MemberID string            `json:"memberId,omitempty" yaml:"memberId,omitempty"` // V2 编排内唯一的成员身份。
+	ID       string            `json:"id" yaml:"id"`                                 // 同项目中的资产 ID。
+	Version  int               `json:"version" yaml:"version"`                       // 0 跟随当前定义，正数是历史版本号。
+	Bindings map[string]string `json:"bindings" yaml:"bindings,omitempty"`           // 环节输入绑定，可引用前序输出。
+	Purpose  string            `json:"purpose,omitempty" yaml:"purpose,omitempty"`   // 环节的业务用途，AI 无可用资产时用于人工补齐。
 }
 
 // BrowserMode 是手动运行结构化用例或编排时的本机浏览器显示方式。
@@ -336,6 +340,7 @@ const (
 
 // Definition 保存可独立复现的用例、流程或套件内容。
 type Definition struct {
+	SourceID     string            `json:"sourceId,omitempty"`    // V2 源文件身份，空表示 V1。
 	Name         string            `json:"name"`                  // 资产名称。
 	Goal         string            `json:"goal"`                  // 目标及验收预期。
 	Module       string            `json:"module"`                // 所属业务模块。
@@ -376,6 +381,8 @@ type Asset struct {
 
 // Batch 是浏览器执行计划内独立会话或共享会话环节。
 type Batch struct {
+	FlowID          string            `json:"flowId,omitempty"`          // 所属流程的本机身份，独立成员为空。
+	MemberID        string            `json:"memberId,omitempty"`        // 流程内稳定身份。
 	Name            string            `json:"name"`                      // 环节显示名称。
 	Script          *ScriptRef        `json:"script,omitempty"`          // 此环节复用的固定脚本。
 	Reset           bool              `json:"reset"`                     // 进入前是否新建隔离浏览器上下文。
@@ -477,6 +484,7 @@ type ExecutionUpdate struct {
 
 // Acceptance 是当前验收启动时对某条需求的覆盖快照。
 type Acceptance struct {
+	Digest      string               `json:"digest,omitempty"`   // 冻结定义摘要，不包含本轮私有输入。
 	Requirement Requirement          `json:"requirement"`        // 原话及本次确认的预期。
 	Included    bool                 `json:"included"`           // 用例在本轮执行清单内。
 	Reason      string               `json:"reason,omitempty"`   // 未纳入本轮的条件，旧报告可空。
@@ -624,11 +632,14 @@ type RuleRevision struct {
 
 // RuleVerification 是对同一需求修订所认可的断言绑定。
 type RuleVerification struct {
-	AssetID      string `json:"assetId"`      // 同项目用例身份。
-	Version      int    `json:"version"`      // 正式版本，草稿为零。
-	Revision     int    `json:"revision"`     // 运行草稿时冻结的修订号，正式版为零。
-	RuleRevision int    `json:"ruleRevision"` // 已确认业务预期对应的修订，变化后要重新核对。
-	Steps        []int  `json:"steps"`        // 归一化执行顺序中的断言下标，从零开始。
+	MemberID     string   `json:"memberId,omitempty"`   // 已核对的流程成员，独立用例留空。
+	Assertions   []string `json:"assertions,omitempty"` // 稳定断言身份，与步骤坐标一致。
+	Digest       string   `json:"digest,omitempty"`     // 确认时的整个执行计划及依赖摘要。
+	AssetID      string   `json:"assetId"`              // 同项目用例身份。
+	Version      int      `json:"version"`              // 正式版本，草稿为零。
+	Revision     int      `json:"revision"`             // 运行草稿时冻结的修订号，正式版为零。
+	RuleRevision int      `json:"ruleRevision"`         // 已确认业务预期对应的修订，变化后要重新核对。
+	Steps        []int    `json:"steps"`                // 归一化执行顺序中的断言下标，从零开始。
 }
 
 // CoverageCandidate 是供人员核对的可能覆盖关系，自动结果不构成验收断言。

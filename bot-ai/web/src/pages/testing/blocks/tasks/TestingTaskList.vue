@@ -1,6 +1,8 @@
 <script setup lang="ts">
 /** 开发任务列表私有区块。按项目索引显示任务，导航与会话切换由工作台外壳完成。 */
-import { computed, ref } from 'vue'
+import { testing } from '@/services/testing'
+import type { EvidenceSummary } from '@/services/testing-types'
+import { computed, ref, watch } from 'vue'
 import { Button } from '@/components/ui/button'
 import {
   TestOutcome,
@@ -40,11 +42,36 @@ const lastRuns = computed(() => {
   }
   return result
 })
+/** 列表沿用详情汇总，串行读取，切换项目、任务或报告时废弃过期请求。 */
+const summaries = ref<Record<string, EvidenceSummary>>({})
+watch(
+  () => JSON.stringify([props.project, props.tasks, props.runs.map((r) => [r.id, r.status])]),
+  async (_key, _prev, cleanup) => {
+    const controller = new AbortController()
+    cleanup(() => controller.abort())
+    summaries.value = {}
+    for (const task of props.tasks) {
+      if (controller.signal.aborted) return
+      try {
+        const preview = await testing.taskAcceptance(task.id, controller.signal)
+        if (preview.summary && !controller.signal.aborted)
+          summaries.value[task.id] = preview.summary
+      } catch {
+        if (!controller.signal.aborted) delete summaries.value[task.id]
+      }
+    }
+  },
+  { immediate: true }
+)
 /** 当前筛选可见的任务。 */
 const tasks = computed(() =>
   props.tasks.filter((task) => {
     if (filter.value === TaskFilter.All) return true
     const last = lastRuns.value.get(task.id)
+    const summary = summaries.value[task.id]
+    if (summary && filter.value === TaskFilter.Pending)
+      return !summary.total || summary.passed < summary.total
+    if (summary?.total && summary.total === summary.passed) return false
     if (filter.value === TaskFilter.Stale) return !!last && last.taskRevision < task.revision
     return (
       !last ||
@@ -102,6 +129,9 @@ function environmentLabel(task: TestDevelopmentTask): string {
             <span class="font-medium">{{ task.name }}</span>
             <p class="testing-muted mt-1">
               {{ environmentLabel(task) }} · 需求版本 R{{ task.revision }}
+              <span v-if="summaries[task.id]">
+                · 有效通过 {{ summaries[task.id]?.passed }} / {{ summaries[task.id]?.total }}</span
+              >
             </p>
           </div>
           <Button size="sm" variant="ghost" @click="emit('task', task.id)">打开任务</Button>

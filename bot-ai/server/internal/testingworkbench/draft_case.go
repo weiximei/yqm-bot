@@ -119,6 +119,9 @@ func (s *Service) draftCase(ctx context.Context, request CaseDraftRequest, progr
 		if len(proposal.Draft.Steps) == 0 {
 			return Asset{}, invalid("还无法生成步骤，请补充明确的页面、操作目标和预期结果")
 		}
+		if prior.Draft.SourceID == "" {
+			prior.Draft.SourceID = proposal.Draft.SourceID
+		}
 		prior.Draft.Steps, prior.Draft.DataSources = proposal.Draft.Steps, proposal.Draft.DataSources
 	} else if err := s.completeCaseFields(ctx, &prior.Draft, answers, connection, progress); err != nil {
 		return Asset{}, err

@@ -15,6 +15,7 @@ import (
 
 // TaskAcceptance 是运行前可复核的任务快照，令牌固定派生的用例版本和目标环境。
 type TaskAcceptance struct {
+	Summary     EvidenceSummary      `json:"summary"`     // 当前部署的逐规则合并计数。
 	Token       string               `json:"token"`       // 提交时重新校验，不作为身份凭据。
 	Revision    int                  `json:"revision"`    // 本轮已确认的需求版本。
 	Environment Environment          `json:"environment"` // 任务关联的部署环境，无登录凭据明文。
@@ -24,11 +25,14 @@ type TaskAcceptance struct {
 // TaskAcceptanceItem 表示规则能否纳入验收，以及可用于本轮的版本与输入名称。
 type TaskAcceptanceItem struct {
 	Acceptance
-	Name       string   `json:"name"`       // 对应用例名称，尚未覆盖时为空。
-	Version    int      `json:"version"`    // 可用的正式用例版本，草稿快照为 0。
-	Revision   int      `json:"revision"`   // 草稿修订号，正式版本或不可运行时为 0。
-	Parameters []string `json:"parameters"` // 现场需要提供的输入名称，实际值不参与预览。
-	batch      Batch    // 验收确认后复制到执行队列，不在预览披露步骤。
+	Name       string   `json:"name"`              // 对应用例名称，尚未覆盖时为空。
+	Version    int      `json:"version"`           // 可用的正式用例版本，草稿快照为 0。
+	Revision   int      `json:"revision"`          // 草稿修订号，正式版本或不可运行时为 0。
+	Parameters []string `json:"parameters"`        // 现场需要提供的输入名称，实际值不参与预览。
+	LastRun    string   `json:"lastRun,omitempty"` // 同一范围最近的有效报告。
+	Outcome    Outcome  `json:"outcome,omitempty"` // 本规则最近实测结果，空值待测。
+	covered    bool     // 核对过的断言和依赖仍然有效，环境未就绪时也可计入覆盖。
+	batches    []Batch  // 验收确认后复制到执行队列，不在预览披露步骤。
 }
 
 // stepParameter 与浏览器的表达式语法一致，只提取命名参数。
@@ -75,7 +79,7 @@ func (s *Service) previewAcceptance(ctx context.Context, task DevelopmentTask, e
 	digest.Write([]byte(task.ID))
 	digest.Write(data)
 	preview.Token = hex.EncodeToString(digest.Sum(nil))
-	return preview, nil
+	return preview, s.summarize(ctx, task, &preview)
 }
 
 // acceptanceItem 使用最近准确匹配该预期的正式版本，或当前可执行的独立草稿。
@@ -96,7 +100,7 @@ func (s *Service) acceptanceItem(ctx context.Context, projectID string, env Envi
 	}
 	var asset Asset
 	err := s.repo.get(ctx, assetDoc, rule.AssetID, &asset)
-	if errors.Is(err, ErrMissing) || (err == nil && (asset.ProjectID != projectID || asset.Kind != Case)) {
+	if errors.Is(err, ErrMissing) || (err == nil && (asset.ProjectID != projectID || asset.Kind != Case && asset.Kind != Flow)) {
 		item.Reason = "关联用例已不可用"
 		return item, nil
 	}
@@ -110,6 +114,9 @@ func (s *Service) acceptanceItem(ctx context.Context, projectID string, env Envi
 	if binding == nil || binding.AssetID != asset.ID || binding.RuleRevision != rule.CoverageRevision {
 		item.Reason = "待核对该规则对应的断言"
 		return item, nil
+	}
+	if asset.Kind == Flow {
+		return s.flowItem(ctx, asset, env, item)
 	}
 	if binding.Version > 0 {
 		def, err = definition(asset, binding.Version)
@@ -128,18 +135,15 @@ func (s *Service) acceptanceItem(ctx context.Context, projectID string, env Envi
 		item.Reason = "用例需补齐步骤后才能验收"
 		return item, nil
 	}
-	steps := ordered(def.Steps)
-	for _, source := range def.DataSources {
-		if source.Kind == DraftDataFixture && source.Environment != "" && source.Environment != env.ID {
-			item.Reason = "登记的测试夹具不适用本次验收环境"
-			return item, nil
-		}
+	resolved, err := s.resolveElements(ctx, projectID, def)
+	if err != nil || binding.Digest != "" && binding.Digest != planDigest(resolved) {
+		item.Reason = "共享元素已变化，请重新核对断言"
+		return item, nil
 	}
-	for _, step := range steps {
-		if strings.HasPrefix(step.Value, "{{credential.") && env.CredentialRef == "" {
-			item.Reason = "测试环境未选择凭据引用"
-			return item, nil
-		}
+	steps := ordered(resolved)
+	item.covered = true
+	if item.Reason = environmentIssue(env, def.DataSources, steps); item.Reason != "" {
+		return item, nil
 	}
 	item.Parameters = requiredAcceptanceParameters(steps)
 	if len(item.Parameters) > 32 {
@@ -147,7 +151,8 @@ func (s *Service) acceptanceItem(ctx context.Context, projectID string, env Envi
 		return item, nil
 	}
 	item.Included, item.Revision = true, revision
-	item.batch = Batch{Name: item.Name, Reset: true, AssetID: asset.ID, Steps: steps, Version: item.Version, Revision: revision, DataSources: def.DataSources}
+	item.batches = []Batch{{Name: item.Name, Reset: true, AssetID: asset.ID, Steps: steps, Version: item.Version, Revision: revision, DataSources: def.DataSources}}
+	item.Digest = planDigest(item.batches)
 	return item, nil
 }
 
@@ -177,7 +182,7 @@ func (s *Service) acceptanceForPlan(ctx context.Context, task DevelopmentTask, e
 }
 
 // startAcceptance 按预览建立独立浏览器成员计划，条件不足的规则仍进入历史快照。
-func (s *Service) startAcceptance(ctx context.Context, project Project, env Environment, input Start, runID, taskID string, deployment DeploymentEvidence) (Run, error) {
+func (s *Service) startAcceptance(ctx context.Context, project Project, env Environment, input Start, runID, taskID, previous string, deployment DeploymentEvidence) (Run, error) {
 	if taskID == "" || input.AssetID != "" || input.Version != 0 {
 		return Run{}, invalid("任务验收不能同时指定独立用例")
 	}
@@ -198,7 +203,7 @@ func (s *Service) startAcceptance(ctx context.Context, project Project, env Envi
 	if input.AcceptanceToken != preview.Token {
 		return Run{}, fmt.Errorf("验收范围或部署环境已更新，请返回任务重新核对: %w", ErrConflict)
 	}
-	run := Run{ID: runID, Start: input, Name: task.Name + " · 任务验收", Environment: env, Status: Queued,
+	run := Run{ID: runID, Previous: previous, Start: input, Name: task.Name + " · 任务验收", Environment: env, Status: Queued,
 		Trigger: Manual, Created: time.Now().UTC(), TaskID: task.ID, TaskRevision: task.Revision,
 		Deployment: &deployment, Results: []StepResult{}, Acceptance: make([]Acceptance, 0, len(preview.Items)), Suite: true}
 	requested := make(map[string]bool, len(input.RuleIDs))
@@ -220,21 +225,29 @@ func (s *Service) startAcceptance(ctx context.Context, project Project, env Envi
 		if entry.Included && len(requested) > 0 && !requested[entry.Requirement.ID] {
 			entry.Included, entry.Reason = false, "本轮未选择该规则"
 		}
-		key := caseSnapshot{item.batch.AssetID, item.Version, item.Revision}
+		key := caseSnapshot{entry.Requirement.AssetID, item.Version, item.Revision}
 		if entry.Included && !selected[key] {
 			missing := slices.DeleteFunc(slices.Clone(item.Parameters), func(name string) bool {
 				_, supplied := input.Parameters[name]
 				return supplied
 			})
+			size := 0
+			for _, b := range item.batches {
+				count, err := validateBrowserSteps(b.Steps, "", 0, true)
+				if err != nil {
+					return Run{}, err
+				}
+				size += count
+			}
 			switch {
 			case len(missing) > 0:
 				entry.Included, entry.Reason = false, "缺少本轮输入："+strings.Join(missing, "、")
-			case len(run.Batches) >= 100 || stepCount+len(item.batch.Steps) > 200:
+			case len(run.Batches)+len(item.batches) > 100 || stepCount+size > 200:
 				entry.Included, entry.Reason = false, "超出单次验收的执行上限"
 			default:
 				selected[key] = true
-				stepCount += len(item.batch.Steps)
-				run.Batches = append(run.Batches, item.batch)
+				stepCount += size
+				run.Batches = append(run.Batches, item.batches...)
 			}
 		}
 		run.Acceptance = append(run.Acceptance, entry)

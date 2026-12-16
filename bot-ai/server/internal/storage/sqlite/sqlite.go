@@ -43,6 +43,9 @@ func Open(ctx context.Context, root string) (*sql.DB, error) {
 		return nil, fmt.Errorf("创建 SQLite 连接: %w", err)
 	}
 	db.SetMaxOpenConns(1)
+	if err := beforeMemoryUpgrade(ctx, db, root); err != nil {
+		return nil, errors.Join(fmt.Errorf("创建记忆升级快照: %w", err), db.Close())
+	}
 	if err := migrations.Apply(ctx, db); err != nil {
 		return nil, errors.Join(err, db.Close())
 	}

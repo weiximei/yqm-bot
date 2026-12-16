@@ -23,6 +23,8 @@ import {
   type McpScope,
   type McpServer
 } from '@/services/mcp-servers'
+import { impactSchema, mcpRead } from '@/services/mcp-center'
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import McpCatalog from './McpCatalog.vue'
 import McpConfigDialog from './McpConfigDialog.vue'
 import McpConfirmDialog from './McpConfirmDialog.vue'
@@ -98,6 +100,13 @@ const drafts = computed(() =>
 )
 /** 当前编辑或目录预览，空值时弹窗卸载。 */
 const editor = shallowRef<EditSession>()
+/** 有依赖或活动许可的配置变动保留原修订，确认时仍由服务端判冲突。 */
+const pendingChange = shallowRef<{
+  /** 操作时服务器。 */ server: McpServer
+  /** 用户本次编辑的配置。 */ draft: McpDraft
+  /** 生效后的开关。 */ enabled: boolean
+  /** 当前活动许可与版本列表。 */ impact: ReturnType<typeof impactSchema.parse>
+}>()
 /** 批量添加、删除或本机检查的确认弹窗。 */
 const confirmation = ref<ConfirmMode>()
 /** 操作弹窗中展示的服务错误，关闭后清空。 */
@@ -382,9 +391,27 @@ async function add(values: McpDraft[], enabled: boolean) {
  * @param server 被更新的服务器。
  * @param draft 可保存的配置。
  * @param enabled 保存后的开关。
+ * @param confirmed 用户已核对本次变更影响时跳过二次询问。
+ * @returns 完成保存或进入待确认状态，失败反馈给当前页面。
  */
-async function update(server: McpServer, draft: McpDraft, enabled: boolean) {
+async function update(server: McpServer, draft: McpDraft, enabled: boolean, confirmed = false) {
   await action(async (signal) => {
+    if (
+      !confirmed &&
+      server.enabled &&
+      (!enabled || JSON.stringify(draft) !== JSON.stringify(editMcpServer(server)))
+    ) {
+      const impact = await mcpRead(
+        '/servers/' + server.id + '/impact',
+        impactSchema,
+        lifetime.signal
+      )
+      if (lifetime.signal.aborted) return
+      if (impact.active || impact.dependencies?.length) {
+        pendingChange.value = { server, draft, enabled, impact }
+        return
+      }
+    }
     const saved = await updateMcpServer(server, draft, enabled, signal)
     if (lifetime.signal.aborted) return
     servers.value = servers.value.map((item) => (item.id === saved.id ? saved : item))
@@ -405,7 +432,9 @@ async function submitEditor(draft: McpDraft, enabled?: boolean) {
     await update(activeServer.value, draft, activeServer.value.enabled)
   } else if (session?.mode === McpEditorMode.Import && session.index !== undefined) {
     const duplicate = servers.value.find(
-      (item) => item.name.toLowerCase() === draft.name.toLowerCase()
+      (item) =>
+        item.transport !== McpTransport.Builtin &&
+        item.name.toLowerCase() === draft.name.toLowerCase()
     )
     const index = session.index
     imports.value = imports.value.map((item, i) =>
@@ -570,10 +599,12 @@ onScopeDispose(() => {
             >取消检查</Button
           >
           <Button
-            v-if="servers.length"
+            v-if="servers.some((server) => server.transport !== McpTransport.Builtin)"
             variant="outline"
             :disabled="busy"
-            @click="requestChecks(servers)"
+            @click="
+              requestChecks(servers.filter((server) => server.transport !== McpTransport.Builtin))
+            "
           >
             <SettingsIcon :name="SettingsActionIcon.Refresh" :size="16" />{{
               checking ? '检查中…' : '检查连接'
@@ -587,7 +618,12 @@ onScopeDispose(() => {
           <Button v-if="checking" variant="ghost" @click="checkController?.abort()"
             >取消检查</Button
           >
-          <Button variant="outline" :disabled="busy" @click="requestChecks([activeServer])">
+          <Button
+            v-if="activeServer.transport !== McpTransport.Builtin"
+            variant="outline"
+            :disabled="busy"
+            @click="requestChecks([activeServer])"
+          >
             <SettingsIcon :name="SettingsActionIcon.Refresh" :size="16" />{{
               checking ? '检查中…' : '检查连接'
             }}
@@ -668,6 +704,14 @@ onScopeDispose(() => {
           @toggle="toggle(activeServer, $event)"
           @remove="openConfirm(ConfirmMode.Delete)"
           @save-scope="saveScope"
+          @refresh="load()"
+          @saved="
+            (saved) => {
+              listVersion++
+              servers = servers.map((v) => (v.id === saved.id ? saved : v))
+              notice = '工具授权已保存'
+            }
+          "
         />
       </div>
     </div>
@@ -683,6 +727,28 @@ onScopeDispose(() => {
       @submit="submitEditor"
       @restore-focus="restoreFocus"
     />
+    <Dialog v-if="pendingChange" :open="true" @update:open="!$event && (pendingChange = undefined)">
+      <DialogContent class="mcp-modal">
+        <DialogTitle>确认变更 {{ pendingChange.server.name }}</DialogTitle>
+        <DialogDescription
+          >保存会撤销 {{ pendingChange.impact.active }} 个活动许可。以下 Skill
+          版本可能需要重新绑定或调整范围。</DialogDescription
+        >
+        <ul class="max-h-48 overflow-auto text-sm">
+          <li v-for="v in pendingChange.impact.dependencies" :key="v" class="break-all">{{ v }}</li>
+        </ul>
+        <div class="flex justify-end gap-2">
+          <Button variant="outline" @click="pendingChange = undefined">取消</Button>
+          <Button
+            @click="
+              update(pendingChange.server, pendingChange.draft, pendingChange.enabled, true);
+              pendingChange = undefined
+            "
+            >确认变更</Button
+          >
+        </div>
+      </DialogContent>
+    </Dialog>
     <McpConfirmDialog
       v-if="confirmation"
       :drafts="drafts"

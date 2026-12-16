@@ -24,6 +24,7 @@ import {
 } from '@/services/testing-types'
 import { actionLabel } from '../../presentation'
 import TestingActionIcon from '../actions/TestingActionIcon.vue'
+import ElementLibrary from './ElementLibrary.vue'
 import RecordingBrowser from './RecordingBrowser.vue'
 import RecordingTargets from './RecordingTargets.vue'
 import { locatorFields, matchLabel } from './locatorPresentation'
@@ -31,7 +32,7 @@ import { useRecording } from './useRecording'
 
 /** 当前项目、操作范围和失败报告的旧定位。 */
 const props = defineProps<{
-  /** 已登记外部测试项目。 */ project: TestProject
+  /** 已登记的自研或外部测试项目。 */ project: TestProject
   /** 录制新用例或修订旧定位。 */ mode: TestRecordingMode
   /** 从已选环境或报告启动。 */ environmentId?: string
   /** 报告实际运行视口。 */ viewport?: TestViewport
@@ -130,7 +131,7 @@ async function begin(): Promise<void> {
  * @returns 回执已结算。
  */
 async function control(command: TestRecordingControl): Promise<void> {
-  if (command.action === TestRecordingAction.Pick) {
+  if (command.action === TestRecordingAction.Pick || command.action === TestRecordingAction.Scan) {
     selected.value = 0
     verified.value = undefined
     notice.value = ''
@@ -332,6 +333,15 @@ if (isLocator.value && props.environmentId) void begin()
           @control="control"
         />
         <article class="testing-panel grid content-start gap-3">
+          <ElementLibrary
+            v-if="
+              !loginOnly &&
+              (view.state === TestRecordingState.Active || view.state === TestRecordingState.Paused)
+            "
+            :view="view"
+            :busy="busy"
+            @scan="control({ action: TestRecordingAction.Scan })"
+          />
           <h3>{{ isLocator ? '定位修订' : '已记录步骤' }}</h3>
           <div v-if="!logged" class="grid gap-2 rounded-md bg-warning-bg p-3 text-sm">
             <strong class="text-warning">等待手动登录</strong>

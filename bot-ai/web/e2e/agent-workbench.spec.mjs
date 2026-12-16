@@ -1503,3 +1503,68 @@ test('长会话在 Bot 及 Agent 的历史详情逐页加载并限制可见正�
     [40, 40, 2]
   )
 })
+
+test('主 Bot 派发到已选 Agent，重复请求只保留一轮真实交付', async ({ page, workbench }) => {
+  const workspace = await project(workbench, '协作项目')
+  const chat = await session(workbench, 'codex', workspace.id)
+  const data = {
+    requestId: crypto.randomUUID(),
+    text: '帮我梳理这段说明',
+    target: { kind: 'agent', ownerId: chat.id, conversationId: chat.id }
+  }
+  const path = workbench.url + '/api/v2/conversations/main-bot/messages'
+  const sent = await page.request.post(path, { data })
+  expect(sent.status(), await sent.text()).toBe(202)
+  const accepted = await sent.json()
+  expect(accepted.messages.at(-1).kind).toBe('ack')
+  await expect
+    .poll(async () => (await workbench.get('/api/v2/tasks/' + data.requestId)).phase, {
+      timeout: 15000
+    })
+    .toBe('succeeded')
+  expect(await (await page.request.post(path, { data })).json()).toEqual(accepted)
+  const turns = await workbench.get('/api/v1/agent/sessions/' + chat.id + '/turns')
+  expect(turns).toHaveLength(1)
+  const snapshot = await workbench.get('/api/v2/conversations/main-bot/snapshot')
+  expect(snapshot.tasks[0].steps[0]).toMatchObject({
+    id: turns[0].id,
+    kind: 'agent',
+    conversationId: chat.id
+  })
+})
+
+test('主 Bot 明确选择沿用项目和连接新建 Agent，原会话保持空白', async ({ page, workbench }) => {
+  const workspace = await project(workbench, '独立分析项目')
+  const source = await session(workbench, 'codex', workspace.id)
+  await page.goto(workbench.url)
+  await page
+    .getByRole('complementary', { name: '我的 Bot' })
+    .getByRole('button', { name: 'Bot', exact: true })
+    .click()
+  const main = page.getByRole('main', { name: 'Bot 对话' })
+  await main.getByRole('textbox', { name: '给 Bot 发消息' }).fill('@新Agent 帮我核对文档')
+  await main.getByRole('button', { name: '发送消息', exact: true }).click()
+  const choice = main.getByRole('button', { name: /沿用项目和连接新建/ })
+  await expect(choice).toBeVisible()
+  expect(await workbench.get('/api/v1/agent/sessions')).toHaveLength(1)
+  const result = page.waitForResponse(
+    (r) => r.url().endsWith('/actions') && r.request().method() === 'POST'
+  )
+  await choice.click()
+  const accepted = await result
+  expect(accepted.status(), await accepted.text()).toBe(202)
+  await expect(main.getByText('任务已完成，结果和审批记录见下方。')).toBeVisible({ timeout: 15000 })
+  const { task } = await accepted.json()
+  const sent = await workbench.get('/api/v2/tasks/' + task.taskId)
+  const next = sent.steps[0].targetId
+  expect(next).not.toBe(source.id)
+  expect(sent.steps[0].conversationId).toBe(next)
+  const sessions = await workbench.get('/api/v1/agent/sessions')
+  expect(sessions).toHaveLength(2)
+  expect(sessions.find((s) => s.id === next)).toMatchObject({
+    workspaceId: workspace.id,
+    provider: 'codex'
+  })
+  expect(await workbench.get('/api/v1/agent/sessions/' + source.id + '/turns')).toEqual([])
+  expect(await workbench.get('/api/v1/agent/sessions/' + next + '/turns')).toHaveLength(1)
+})

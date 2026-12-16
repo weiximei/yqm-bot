@@ -16,7 +16,7 @@ import {
   TestTaskAcceptance
 } from '@/services/testing-types'
 import { testing } from '@/services/testing'
-import { TestProjectKind } from '@/services/testing-recording'
+
 import TestingMaterials from './TestingMaterials.vue'
 import { coverageLabel, testDate } from '../../presentation'
 import RunState from '../runs/RunState.vue'
@@ -34,6 +34,7 @@ const props = defineProps<{
 }>()
 /** 将用户选中的验收操作交给页面。 */
 const emit = defineEmits<{
+  /** 将验收通过的流程送到套件编辑器。 */ regression: [id: string]
   /** 返回项目。 */ back: []
   /** 确认该规则。 */ confirm: [id: string, expected: string]
   /** 针对该规则打开起草。 */ draft: [goal: string]
@@ -160,7 +161,7 @@ function selectVerification(rule: TestRequirement, candidate?: TestCoverageCandi
                 ><Sparkles />起草用例</Button
               >
               <Button
-                v-if="item.expected && project?.kind === TestProjectKind.External"
+                v-if="item.expected && project"
                 size="xs"
                 variant="outline"
                 @click="emit('record', item.id)"
@@ -298,6 +299,8 @@ function selectVerification(rule: TestRequirement, candidate?: TestCoverageCandi
           @run="(preview, ruleIds) => emit('run', preview, ruleIds)"
           @asset="emit('asset', $event)"
           @diff="comparing = $event"
+          @report="emit('report', $event)"
+          @regression="emit('regression', $event)"
         />
       </div>
       <article class="testing-panel">

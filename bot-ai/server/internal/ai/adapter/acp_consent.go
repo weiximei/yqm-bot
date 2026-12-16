@@ -13,6 +13,9 @@ import (
 func (c *textACPClient) RequestPermission(ctx context.Context, request acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 	cancelled := acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeCancelled()}
 	c.mu.Lock()
+	if c.expectedModel != "" && !c.closed {
+		c.failure = ai.ErrToolProtocol
+	}
 	active := c.consent != nil && c.session != "" && !c.closed && c.session == request.SessionId
 	if active {
 		c.interactions.Add(1)

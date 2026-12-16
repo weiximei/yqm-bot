@@ -24,6 +24,8 @@ const emit = defineEmits<{
     preview: TestTaskAcceptance,
     ruleIds?: string[]
   ]
+  /** 查看最近有效报告。 */ report: [id: string]
+  /** 将已验收编排带入套件编辑器。 */ regression: [id: string]
   /** 打开已关联用例。 */ asset: [id: string]
   /** 查看规则更正前后用例。 */ diff: [rule: TestAcceptanceItem['requirement']]
 }>()
@@ -41,7 +43,8 @@ const ready = computed(() => preview.value?.items.filter(({ included }) => inclu
 const pending = computed(() => preview.value?.items.filter(({ included }) => !included) ?? [])
 /** 当前部署下最新结算的同一断言不存在或未通过的规则。 */
 const retest = computed(() =>
-  ready.value.filter(({ requirement }) => {
+  ready.value.filter(({ requirement, outcome }) => {
+    if (preview.value?.summary) return outcome !== TestOutcome.Passed
     const current = requirement.verification
     if (!current) return true
     for (const run of props.runs) {
@@ -94,6 +97,7 @@ watch(
  * @returns 与运行快照一致的公开标签。
  */
 function caseLabel(item: TestAcceptanceItem): string {
+  if (item.requirement.verification?.memberId) return '已核对编排'
   if (item.version) return '复用版本'
   return item.requirement.priorAssetId ? '修改草稿' : '新增草稿'
 }
@@ -127,6 +131,11 @@ function caseLabel(item: TestAcceptanceItem): string {
         >
       </div>
     </div>
+    <p v-if="preview?.summary" class="testing-muted">
+      共 {{ preview.summary.total }} 条 · 已覆盖 {{ preview.summary.covered }} · 可执行
+      {{ preview.summary.ready }} · 有效通过 {{ preview.summary.passed }} · 上轮未纳入
+      {{ preview.summary.excluded }}
+    </p>
     <p v-if="error" role="alert" class="flex flex-wrap items-center gap-2 text-danger">
       {{ error }}<Button size="xs" variant="outline" @click="refresh++">重新读取</Button>
     </p>
@@ -169,11 +178,48 @@ function caseLabel(item: TestAcceptanceItem): string {
                 </div>
                 <p class="testing-muted">{{ item.requirement.expected }}</p>
                 <p class="testing-muted">
-                  {{ item.version ? 'V' + item.version : '草稿修订 ' + item.revision }}
+                  {{
+                    item.requirement.verification?.memberId
+                      ? '编排修订 ' +
+                        item.revision +
+                        ' · ' +
+                        item.requirement.verification.memberId +
+                        ' / ' +
+                        (item.requirement.verification.assertions?.join('、') ||
+                          item.requirement.verification.steps.map((n) => n + 1).join('、'))
+                      : item.version
+                        ? 'V' + item.version
+                        : '草稿修订 ' + item.revision
+                  }}
                   <span v-if="item.parameters.length">
                     · 需填写 {{ item.parameters.join('、') }}</span
                   >
                 </p>
+              </div>
+              <div class="testing-actions">
+                <Button
+                  v-if="item.lastRun"
+                  size="xs"
+                  variant="outline"
+                  @click="emit('report', item.lastRun)"
+                  >{{
+                    item.outcome === TestOutcome.Passed
+                      ? '已通过'
+                      : item.outcome === TestOutcome.Failed
+                        ? '失败'
+                        : '受阻'
+                  }}
+                  · 查看证据</Button
+                >
+                <Button
+                  v-if="
+                    item.requirement.verification?.memberId && item.outcome === TestOutcome.Passed
+                  "
+                  size="xs"
+                  variant="outline"
+                  @click="emit('regression', item.requirement.assetId)"
+                  >加入回归套件</Button
+                >
               </div>
               <Button
                 v-if="!item.version && item.requirement.priorAssetId"

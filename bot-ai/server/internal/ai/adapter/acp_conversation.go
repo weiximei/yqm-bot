@@ -3,7 +3,9 @@ package adapter
 import (
 	"context"
 	"fmt"
+	"git.yqmshop.cn/yqm-ai/yqm-bot/bot-ai/server/internal/mcpservers/gateway"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -66,7 +68,7 @@ func supportsConversationResume(capabilities acp.AgentCapabilities) bool {
 	return capabilities.LoadSession || capabilities.SessionCapabilities.Resume != nil
 }
 
-// conversationMCP 按适配器声明转换平台服务器，凭据只进入本次 ACP 连接。
+// conversationMCP 按适配器声明选择回环 HTTP 或同程序 stdio 桥。受管配置只传短期许可。
 func conversationMCP(setup acpConversationSetup, capabilities acp.McpCapabilities) ([]acp.McpServer, error) {
 	servers := make([]acp.McpServer, 0, len(setup.mcp))
 	for _, server := range setup.mcp {
@@ -83,6 +85,12 @@ func conversationMCP(setup acpConversationSetup, capabilities acp.McpCapabilitie
 				headers = append(headers, acp.HttpHeader{Name: name, Value: server.Credentials[name]})
 			}
 			servers = append(servers, acp.McpServer{Http: &acp.McpServerHttpInline{Type: "http", Name: server.Name, Url: server.URL, Headers: headers}})
+		} else if server.Managed {
+			program, err := os.Executable()
+			if err != nil {
+				return nil, ai.ErrChatMCPUnsupported
+			}
+			servers = append(servers, acp.McpServer{Stdio: &acp.McpServerStdio{Name: server.Name, Command: program, Args: []string{gateway.BridgeFlag}, Env: []acp.EnvVariable{{Name: "YQM_MCP_URL", Value: server.URL}, {Name: "YQM_MCP_TOKEN", Value: server.Credentials["Authorization"]}}}})
 		} else if server.Name == setup.requiredMCP {
 			return nil, ai.ErrChatMCPUnsupported
 		}
@@ -139,6 +147,13 @@ func (m *acpModel) setupConversation(ctx context.Context, connection *acp.Client
 	})
 	if err != nil || session.SessionId == "" {
 		return acp.NewSessionResponse{}, false, false, acpReplyError(err)
+	}
+	for _, server := range setup.mcp {
+		if server.Managed && server.Offered != nil {
+			if err := server.Offered(); err != nil {
+				return acp.NewSessionResponse{}, false, false, err
+			}
+		}
 	}
 	return session, false, systemPrompt != nil, nil
 }

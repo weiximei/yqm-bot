@@ -1,6 +1,8 @@
 <script setup lang="ts">
 /** 工作台或项目概览。展示真实趋势、运行和项目，点击动作交给页面。 */
-import { computed } from 'vue'
+import { computed, shallowRef, watch } from 'vue'
+import { testing } from '@/services/testing'
+import type { EvidenceSummary, TestDevelopmentTask } from '@/services/testing-types'
 import { ChevronRight, CirclePlay, Plus } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import {
@@ -18,12 +20,15 @@ import TestingTrend from './TestingTrend.vue'
 /** 项目和报告数据均由工作台入口提供。 */
 const props = defineProps<{
   /** 全局概览提供空值。 */ project?: TestProject
+  /** 项目内可继续验收的任务。 */ tasks: TestDevelopmentTask[]
   /** 可选择的项目。 */ projects: TestProject[]
   /** 当前项目或全局的运行。 */ runs: TestRun[]
   /** 全局项目统计筛选。 */ filter: string
 }>()
 /** 向页面发出导航、筛选和启动动作。 */
 const emit = defineEmits<{
+  /** 在当前项目开启需求对话。 */ requirements: []
+  /** 打开上次验收或任务列表。 */ resume: [id?: string]
   /** 新建项目。 */ create: []
   /** 进入项目。 */ project: [id: string]
   /** 切换统计范围。 */ filter: [id: string]
@@ -50,6 +55,40 @@ const latest = computed(() => props.runs.filter((run) => !activeRun(run.status))
 function changeFilter(value: unknown): void {
   if (typeof value === 'string') emit('filter', value)
 }
+/** 最近一份需要排查的失败或受阻报告。 */
+const failure = computed(() =>
+  props.runs.find((r) => r.status === TestOutcome.Failed || r.status === TestOutcome.Blocked)
+)
+/** 优先继续最近一次运行关联的有效任务，未跑过时使用首个项目任务。 */
+const recentTask = computed(() => {
+  if (!props.project) return undefined
+  const id = props.runs.find((r) => r.taskId && props.tasks.some((t) => t.id === r.taskId))?.taskId
+  return props.tasks.find((t) => t.id === id) ?? props.tasks[0]
+})
+/** 和任务详情共用实时统计，切换时取消读取，失败保留报告入口。 */
+const summary = shallowRef<EvidenceSummary>()
+watch(
+  () =>
+    JSON.stringify([
+      recentTask.value,
+      props.project?.revision,
+      props.runs.map((r) => [r.id, r.status])
+    ]),
+  async (_v, _old, cleanup) => {
+    const task = recentTask.value
+    summary.value = undefined
+    if (!task) return
+    const controller = new AbortController()
+    cleanup(() => controller.abort())
+    try {
+      const result = await testing.taskAcceptance(task.id, controller.signal)
+      if (!controller.signal.aborted) summary.value = result.summary
+    } catch {
+      if (!controller.signal.aborted) summary.value = undefined
+    }
+  },
+  { immediate: true }
+)
 </script>
 <template>
   <section class="testing-section">
@@ -74,6 +113,15 @@ function changeFilter(value: unknown): void {
             }}</SelectItem>
           </SelectContent>
         </Select>
+        <template v-if="project">
+          <Button size="sm" variant="outline" @click="emit('requirements')">从需求开始</Button>
+          <Button size="sm" variant="outline" @click="emit('resume', recentTask?.id)"
+            >继续上次验收</Button
+          >
+          <Button v-if="failure" size="sm" variant="outline" @click="emit('run', failure.id)"
+            >处理失败</Button
+          ></template
+        >
         <Button size="sm" @click="emit('start')"
           ><CirclePlay />{{ project ? '运行测试' : '发起测试' }}</Button
         >
@@ -85,6 +133,10 @@ function changeFilter(value: unknown): void {
       class="testing-panel testing-hero flex flex-wrap items-center justify-between gap-4"
     >
       <div>
+        <p v-if="summary" class="testing-muted">
+          {{ recentTask?.name }} · 已覆盖 {{ summary.covered }} · 可执行 {{ summary.ready }} ·
+          有效通过 {{ summary.passed }} / {{ summary.total }} · 上轮未纳入 {{ summary.excluded }}
+        </p>
         <p class="testing-muted">最近一次验证</p>
         <p class="my-2 text-xl font-medium">{{ latest[0]?.name ?? '尚未运行测试' }}</p>
         <Button v-if="latest[0]" variant="outline" size="sm" @click="emit('run', latest[0].id)"
